@@ -1,9 +1,14 @@
 #!/usr/bin/env bash
-# Runs the instrumented tests, then drives the installed app over adb like the desktop client does.
+# Drives the installed app over adb like the desktop client does.
+# With an APK path, tests that APK. Otherwise runs the instrumented tests and tests the debug build.
 set -euo pipefail
 
-./gradlew connectedDebugAndroidTest
-./gradlew installDebug
+if [ $# -gt 0 ]; then
+  adb install -r "$1"
+else
+  ./gradlew connectedDebugAndroidTest
+  ./gradlew installDebug
+fi
 
 pkg=net.tecwindow.a11yadbui.bridge
 adb logcat -c
@@ -29,3 +34,9 @@ test "$expected" -eq "$actual"
 adb shell input keyevent KEYCODE_HOME
 sleep 120
 python3 -m bridge_test_client test-all
+
+# The desktop client restarts a stopped bridge through the service, without opening the app.
+adb shell am force-stop "$pkg"
+adb shell am start-foreground-service -n "$pkg/.service.BridgeService"
+sleep 5
+python3 -m bridge_test_client ping

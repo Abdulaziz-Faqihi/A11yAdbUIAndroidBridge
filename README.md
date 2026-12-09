@@ -39,6 +39,7 @@ cd test-client && python -m unittest discover -s tests -t .
 
 - [Protocol specification](docs/android-bridge-protocol-v1.md)
 - [Desktop integration guide](docs/desktop-integration-guide.md)
+- [Releasing the APK](docs/releasing.md)
 - [Test client](test-client/README.md)
 
 ## License

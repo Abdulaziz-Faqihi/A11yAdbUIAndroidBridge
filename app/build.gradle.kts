@@ -21,8 +21,22 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    // The release workflow provides the key. Without it, release builds stay unsigned.
+    val keystore = System.getenv("BRIDGE_KEYSTORE_FILE")
+    signingConfigs {
+        if (!keystore.isNullOrEmpty()) {
+            create("release") {
+                storeFile = file(keystore)
+                storePassword = System.getenv("BRIDGE_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("BRIDGE_KEY_ALIAS")
+                keyPassword = System.getenv("BRIDGE_KEYSTORE_PASSWORD")
+            }
+        }
+    }
+
     buildTypes {
         release {
+            signingConfig = signingConfigs.findByName("release")
             optimization {
                 enable = true
             }
