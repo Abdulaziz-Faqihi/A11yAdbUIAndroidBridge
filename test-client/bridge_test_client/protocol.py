@@ -5,6 +5,7 @@ from dataclasses import dataclass
 import json
 import socket
 import struct
+import time
 import uuid
 from typing import Any
 
@@ -134,11 +135,20 @@ def encode_frame(frame_type: int, payload: bytes) -> bytes:
     return header + payload
 
 
-def read_exact(sock: socket.socket, num_bytes: int) -> bytes:
-    """Reads exactly num_bytes from a socket or raises EOFError / socket.error."""
+def read_exact(sock: socket.socket, num_bytes: int, deadline: float | None = None) -> bytes:
+    """
+    Reads exactly num_bytes from a socket or raises EOFError / socket.error.
+
+    deadline is a time.monotonic() value that bounds the whole read, however many chunks it takes.
+    """
     chunks: list[bytes] = []
     received = 0
     while received < num_bytes:
+        if deadline is not None:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise socket.timeout("timed out")
+            sock.settimeout(remaining)
         chunk = sock.recv(num_bytes - received)
         if not chunk:
             if received == 0:
@@ -149,19 +159,23 @@ def read_exact(sock: socket.socket, num_bytes: int) -> bytes:
     return b"".join(chunks)
 
 
-def read_frame(sock: socket.socket) -> tuple[int, bytes]:
+def read_frame(sock: socket.socket, deadline: float | None = None) -> tuple[int, bytes]:
     """Reads a complete framed message from the socket."""
-    header = read_exact(sock, HEADER_SIZE)
+    header = read_exact(sock, HEADER_SIZE, deadline)
     payload_len, frame_type = struct.unpack(">IB", header)
 
-    if payload_len == 0:
-        raise FramingError("Received invalid zero-length frame header.")
     if payload_len > MAX_FRAME_SIZE:
         raise FramingError(f"Received frame length {payload_len} exceeding 10 MiB limit.")
     if frame_type not in (FRAME_JSON, FRAME_BINARY):
         raise FramingError(f"Received unsupported frame type: 0x{frame_type:02x}")
+    min_size = MIN_JSON_FRAME_SIZE if frame_type == FRAME_JSON else MIN_BINARY_FRAME_SIZE
+    if payload_len < min_size:
+        raise FramingError(f"Received frame length {payload_len} below the minimum of {min_size}.")
 
-    payload = read_exact(sock, payload_len)
+    try:
+        payload = read_exact(sock, payload_len, deadline)
+    except EOFError as e:
+        raise FramingError("Unexpected EOF after frame header.") from e
     return frame_type, payload
 
 
@@ -180,8 +194,8 @@ def create_json_request(action: str, payload: dict[str, Any] | None = None, requ
     return req_id, frame
 
 
-def parse_json_response(payload: bytes, expected_request_id: str | None = None) -> dict[str, Any]:
-    """Parses and validates a JSON response payload."""
+def decode_json_response(payload: bytes) -> dict[str, Any]:
+    """Decodes a JSON response, whether it reports success or an error."""
     try:
         data = json.loads(payload.decode("utf-8"))
     except Exception as e:
@@ -189,20 +203,35 @@ def parse_json_response(payload: bytes, expected_request_id: str | None = None) 
 
     if not isinstance(data, dict):
         raise ProtocolError(f"Expected JSON object response, got {type(data)}")
+    return data
+
+
+def raise_for_error(data: dict[str, Any]) -> None:
+    """Raises BridgeError if the response reports an error."""
+    if data.get("success", False):
+        return
+    error_info = data.get("error") or {}
+    raise BridgeError(
+        code=error_info.get("code", "INTERNAL_ERROR"),
+        message=error_info.get("message", "Unknown bridge error"),
+        details=error_info.get("details", {}),
+        request_id=data.get("request_id"),
+        action=data.get("action"),
+    )
+
+
+def parse_json_response(payload: bytes, expected_request_id: str | None = None) -> dict[str, Any]:
+    """Parses and validates a JSON response payload."""
+    data = decode_json_response(payload)
 
     req_id = data.get("request_id")
+    if req_id == "unknown":
+        # The bridge could not read the request, so the error matters more than the ID mismatch.
+        raise_for_error(data)
     if expected_request_id and req_id != expected_request_id:
         raise ProtocolError(f"Request ID mismatch: expected '{expected_request_id}', got '{req_id}'")
 
-    success = data.get("success", False)
-    if not success:
-        error_info = data.get("error", {})
-        code = error_info.get("code", "INTERNAL_ERROR")
-        message = error_info.get("message", "Unknown bridge error")
-        details = error_info.get("details", {})
-        action = data.get("action")
-        raise BridgeError(code=code, message=message, details=details, request_id=req_id, action=action)
-
+    raise_for_error(data)
     return data
 
 

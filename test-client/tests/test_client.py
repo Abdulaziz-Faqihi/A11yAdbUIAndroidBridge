@@ -166,7 +166,7 @@ class MockBridgeServer:
                                 "total_denied": 0,
                                 "requested_permissions": [
                                     {
-                                        "name": "android.permission.INTERNET",
+                                        "permission": "android.permission.INTERNET",
                                         "granted": True,
                                         "protection_level": "normal",
                                     }
@@ -285,7 +285,7 @@ class TestBridgeClient(unittest.TestCase):
             self.assertEqual(1, perms.get("total_requested"))
             self.assertEqual(1, perms.get("total_granted"))
             self.assertEqual(0, perms.get("total_denied"))
-            self.assertEqual("android.permission.INTERNET", perms.get("requested_permissions")[0].get("name"))
+            self.assertEqual("android.permission.INTERNET", perms.get("requested_permissions")[0].get("permission"))
 
     def test_get_permissions_not_found(self):
         with self.client:
@@ -320,6 +320,110 @@ class TestBridgeClient(unittest.TestCase):
             ]
             responses = self.client.run_concurrent_requests(requests)
             self.assertEqual(4, len(responses))
+
+
+class ScriptedServer:
+    """Accepts connections one at a time and runs a script(conn, connection_number) on each."""
+
+    def __init__(self, script):
+        self.sock = socket.create_server(("127.0.0.1", 0))
+        self.port = self.sock.getsockname()[1]
+        self._script = script
+        threading.Thread(target=self._run, daemon=True).start()
+
+    def _run(self):
+        number = 0
+        while True:
+            try:
+                conn, _ = self.sock.accept()
+            except OSError:
+                return
+            number += 1
+            with conn:
+                try:
+                    self._script(conn, number)
+                except (OSError, EOFError):
+                    pass
+
+    def close(self):
+        self.sock.close()
+
+
+def read_request(conn):
+    return json.loads(read_frame(conn)[1].decode("utf-8"))
+
+
+def reply(req, success=True, **extra):
+    body = {"version": 1, "request_id": req["request_id"], "type": "response", "action": req["action"], "success": success}
+    body.update(extra)
+    return encode_frame(FRAME_JSON, json.dumps(body).encode("utf-8"))
+
+
+class TestStreamHandling(unittest.TestCase):
+
+    def start(self, script, timeout=5.0):
+        server = ScriptedServer(script)
+        self.addCleanup(server.close)
+        client = BridgeClient(port=server.port, timeout=timeout)
+        self.addCleanup(client.close)
+        return client
+
+    def test_response_split_into_single_bytes(self):
+        def script(conn, _):
+            for byte in reply(read_request(conn), payload={"pong": True}):
+                conn.sendall(bytes([byte]))
+
+        self.assertTrue(self.start(script).ping()["pong"])
+
+    def test_coalesced_out_of_order_responses(self):
+        def script(conn, _):
+            reqs = [read_request(conn) for _ in range(10)]
+            conn.sendall(b"".join(reply(r, payload=r["payload"]) for r in reversed(reqs)))
+
+        responses = self.start(script).run_concurrent_requests([("ping", {"timestamp_ms": i}) for i in range(10)])
+        self.assertEqual(list(range(10)), sorted(r["payload"]["timestamp_ms"] for _, r in responses.values()))
+
+    def test_error_among_concurrent_responses_keeps_the_rest(self):
+        def script(conn, _):
+            first, second = read_request(conn), read_request(conn)
+            conn.sendall(reply(first, success=False, error={"code": "APP_NOT_FOUND", "message": "x"}))
+            conn.sendall(reply(second, payload={}))
+
+        responses = self.start(script).run_concurrent_requests([("get_app", {}), ("ping", {})])
+        self.assertEqual([False, True], sorted(r["success"] for _, r in responses.values()))
+
+    def test_late_response_does_not_reach_the_next_request(self):
+        def script(conn, number):
+            req = read_request(conn)
+            if number == 1:
+                time.sleep(0.6)
+            conn.sendall(reply(req, payload={"connection": number}))
+
+        client = self.start(script, timeout=0.3)
+        with self.assertRaises(TimeoutError):
+            client.ping()
+        self.assertFalse(client.is_connected)
+        client.timeout = 5.0
+        self.assertEqual(2, client.ping()["connection"])
+
+    def test_timeout_bounds_the_whole_request(self):
+        def script(conn, _):
+            for byte in reply(read_request(conn), payload={}):
+                conn.sendall(bytes([byte]))
+                time.sleep(0.05)
+
+        client = self.start(script, timeout=0.4)
+        with self.assertRaises(TimeoutError):
+            client.ping()
+
+    def test_unmatched_error_keeps_its_code(self):
+        def script(conn, _):
+            req = dict(read_request(conn), request_id="unknown")
+            conn.sendall(reply(req, success=False, error={"code": "INVALID_REQUEST", "message": "bad"}))
+
+        with self.assertRaises(BridgeError) as ctx:
+            self.start(script).ping()
+        self.assertEqual("INVALID_REQUEST", ctx.exception.code)
 
 
 if __name__ == "__main__":
