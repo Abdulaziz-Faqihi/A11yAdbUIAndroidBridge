@@ -1,0 +1,2 @@
+# Dependencies for A11yAdbUI Android Bridge Test Client
+# Uses Python standard library only (no external dependencies required).
