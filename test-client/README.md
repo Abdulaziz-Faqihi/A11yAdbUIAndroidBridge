@@ -24,16 +24,16 @@ This client tests:
 
 ## 2. Setup & Installation
 
-No external pip packages are necessary. Ensure `test-client` is in your `PYTHONPATH`:
+No external pip packages are necessary. From the repository root, add `test-client` to your `PYTHONPATH`:
 
 ### On Windows (PowerShell):
 ```powershell
-$env:PYTHONPATH = "C:\Users\Admin\Documents\GitHub\A11yAdbUIAndroidBridge\test-client"
+$env:PYTHONPATH = "$PWD\test-client"
 ```
 
 ### On Windows (Command Prompt):
 ```cmd
-set PYTHONPATH=C:\Users\Admin\Documents\GitHub\A11yAdbUIAndroidBridge\test-client
+set PYTHONPATH=%CD%\test-client
 ```
 
 ### On Linux / macOS:
@@ -84,7 +84,7 @@ python -m bridge_test_client ping
 Connecting to 127.0.0.1:8765...
 Connected.
 ping: OK
-  pong: true
+  pong: True
   timestamp_ms: 1775000000000
   bridge_uptime_ms: 342010 ms
   round_trip_time: 4.12 ms
@@ -117,19 +117,22 @@ python -m bridge_test_client capabilities
 Lists installed applications with localized labels, package names, version, and icon IDs:
 
 ```powershell
-# Default: Launchable applications sorted by label ascending
+# Default: launchable user applications sorted by label, first 50 shown
 python -m bridge_test_client apps
 
-# Include system applications:
+# User and system applications:
 python -m bridge_test_client apps --include-system
 
-# User applications only (limit 20):
+# System applications only:
+python -m bridge_test_client apps --system-only
+
+# Show the first 20 rows (0 shows all):
 python -m bridge_test_client apps --limit 20
 
 # Sort by package name descending:
 python -m bridge_test_client apps --sort-by package_name --sort-order desc
 
-# Include non-launchable and disabled packages:
+# Include apps that have no launcher icon:
 python -m bridge_test_client apps --all-apps
 ```
 
@@ -167,16 +170,15 @@ python -m bridge_test_client permissions com.google.android.youtube
 ```
 *Output:*
 ```text
---- Application Permissions: com.google.android.youtube ---
-  Total Requested: 18 (Granted: 14, Denied: 4)
+--- Permissions for com.google.android.youtube ---
+  Summary: 18 requested, 14 granted, 4 denied
 
-  Requested Permissions:
-    [GRANTED] [dangerous] android.permission.CAMERA
-    [GRANTED] [dangerous] android.permission.RECORD_AUDIO
-    [DENIED ] [dangerous] android.permission.ACCESS_FINE_LOCATION
-    [GRANTED] [normal   ] android.permission.INTERNET
-    [GRANTED] [normal   ] android.permission.ACCESS_NETWORK_STATE
-    ...
+#    Status     Protection       Permission Name
+--------------------------------------------------------------------------------
+1    GRANTED    dangerous        android.permission.CAMERA
+2    DENIED     dangerous        android.permission.ACCESS_FINE_LOCATION
+3    GRANTED    normal           android.permission.INTERNET
+...
 ```
 
 ---
@@ -249,7 +251,8 @@ python -m bridge_test_client test-all
 
 To run the unit test suite without needing an Android device:
 ```powershell
-python -m unittest discover -s test-client/tests -p "test_*.py"
+cd test-client
+python -m unittest discover -v -s tests -t .
 ```
 
 ---

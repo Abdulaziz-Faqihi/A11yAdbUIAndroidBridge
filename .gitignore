@@ -34,3 +34,11 @@ google-services.json
 
 
 .DS_Store
+
+# Python
+__pycache__/
+*.pyc
+
+# Icons saved by the test client
+/output/
+/test-client/output/

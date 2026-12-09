@@ -7,7 +7,7 @@ import java.io.PipedInputStream
 import java.io.PipedOutputStream
 import java.util.concurrent.atomic.AtomicBoolean
 
-class MockBridgeSocketPair {
+class MockBridgeSocketPair(serverTrustsClient: Boolean = true) {
     // Client writes to clientOut -> Server reads from serverIn
     private val clientOut = PipedOutputStream()
     private val serverIn = PipedInputStream(clientOut, 1024 * 1024)
@@ -23,6 +23,7 @@ class MockBridgeSocketPair {
         override val inputStream: InputStream = serverIn
         override val outputStream: OutputStream = serverOut
         override val isConnected: Boolean get() = !isServerClosed.get() && !isClientClosed.get()
+        override val isTrustedPeer: Boolean = serverTrustsClient
         override val peerName: String = "MockClientPeer"
 
         override fun close() {
@@ -37,6 +38,7 @@ class MockBridgeSocketPair {
         override val inputStream: InputStream = clientIn
         override val outputStream: OutputStream = clientOut
         override val isConnected: Boolean get() = !isClientClosed.get() && !isServerClosed.get()
+        override val isTrustedPeer: Boolean = true
         override val peerName: String = "MockServerPeer"
 
         override fun close() {

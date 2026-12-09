@@ -13,6 +13,13 @@ object ProtocolConstants {
     const val MIN_JSON_FRAME_SIZE = 2
     const val MIN_BINARY_FRAME_SIZE = 40
 
+    /** Limited by the one-byte length prefix in binary icon frames. */
+    const val MAX_REQUEST_ID_LENGTH = 255
+
+    const val MAX_CONCURRENT_REQUESTS = 32
+    const val MAX_CLIENTS = 16
+    const val REQUEST_TIMEOUT_MS = 30_000L
+
     const val TYPE_REQUEST = "request"
     const val TYPE_RESPONSE = "response"
 
@@ -35,7 +42,6 @@ object ErrorCode {
     const val INVALID_ARGUMENT = "INVALID_ARGUMENT"
     const val APP_NOT_FOUND = "APP_NOT_FOUND"
     const val ICON_NOT_FOUND = "ICON_NOT_FOUND"
-    const val NOT_SUPPORTED = "NOT_SUPPORTED"
     const val FRAME_TOO_LARGE = "FRAME_TOO_LARGE"
     const val TIMEOUT = "TIMEOUT"
     const val INTERNAL_ERROR = "INTERNAL_ERROR"

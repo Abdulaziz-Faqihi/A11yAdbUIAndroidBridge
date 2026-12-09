@@ -82,8 +82,8 @@ flowchart LR
 ```
 
 ### 2. Service and Socket Startup
-1. The Bridge is hosted inside `net.tecwindow.a11yadbui.bridge.service.BridgeService` (declared in [`AndroidManifest.xml`](file:///C:/Users/Admin/Documents/GitHub/A11yAdbUIAndroidBridge/app/src/main/AndroidManifest.xml)).
-2. When `BridgeService.onCreate()` executes, it instantiates [`LocalSocketServer`](file:///C:/Users/Admin/Documents/GitHub/A11yAdbUIAndroidBridge/app/src/main/java/net/tecwindow/a11yadbui/bridge/transport/LocalSocketServer.kt) and binds to the abstract socket namespace:
+1. The Bridge is hosted inside `net.tecwindow.a11yadbui.bridge.service.BridgeService` (declared in [`AndroidManifest.xml`](../app/src/main/AndroidManifest.xml)).
+2. When `BridgeService.onCreate()` executes, it instantiates [`LocalSocketServer`](../app/src/main/java/net/tecwindow/a11yadbui/bridge/transport/LocalSocketServer.kt) and binds to the abstract socket namespace:
    ```kotlin
    val serverSocket = AndroidLocalServerSocket("a11yadbui_bridge")
    ```
@@ -101,13 +101,13 @@ flowchart LR
 
 ### 4. Connection Establishment & Disconnection Semantics
 1. **Connecting**: The desktop opens a TCP socket to `127.0.0.1:<port>`. ADB forwards the stream to `adbd`, which connects to `localabstract:a11yadbui_bridge`.
-2. **Session Creation**: `LocalSocketServer` accepts the connection and spawns a dedicated [`ClientSession`](file:///C:/Users/Admin/Documents/GitHub/A11yAdbUIAndroidBridge/app/src/main/java/net/tecwindow/a11yadbui/bridge/transport/ClientSession.kt).
+2. **Session Creation**: `LocalSocketServer` accepts the connection and spawns a dedicated [`ClientSession`](../app/src/main/java/net/tecwindow/a11yadbui/bridge/transport/ClientSession.kt).
 3. **Clean Disconnect**: When the desktop closes its TCP connection, `FrameReader` receives an `EOF` (`read() == -1`), logs clean closure, and releases session resources.
 4. **Server Continuity**: Disconnecting a client does **NOT** terminate the `LocalSocketServer`. The server remains active to accept subsequent connections.
 5. **Concurrent Clients**: Multiple client sessions can be active simultaneously.
 
 ### 5. Lifecycle Limitations & Process Termination
-* **Background Service Lifetime**: `BridgeService` runs as a standard background service (`START_STICKY`). On modern Android versions (API 29–36), the Android OS may terminate background processes under low memory conditions or aggressive manufacturer battery management.
+* **Service Lifetime**: `BridgeService` runs as a foreground service (`START_STICKY`, type `specialUse`) with a visible notification, so it keeps running after the app leaves the screen. Aggressive manufacturer battery management may still kill it, and the user can stop it from the notification or the app.
 * **Process Termination**: If the Android app process is killed:
   - The abstract socket is immediately unregistered by the Linux kernel.
   - Active TCP connections to the ADB forwarded port will receive an immediate `RST` or `EOF`.
@@ -154,12 +154,10 @@ adb -s <device_serial> forward tcp:8765 localabstract:a11yadbui_bridge
 If the bridge service is not running, the desktop client can launch it via ADB:
 
 ```powershell
-# Method 1: Launch MainActivity (recommended for initial setup)
 adb -s <serial> shell am start -n net.tecwindow.a11yadbui.bridge/.MainActivity
-
-# Method 2: Start service directly
-adb -s <serial> shell am start-service -n net.tecwindow.a11yadbui.bridge/.service.BridgeService
 ```
+
+The service cannot be started directly with `am start-service`, because it is not exported.
 
 ---
 
@@ -193,7 +191,7 @@ Every message sent or received across the bridge connection begins with an exact
   - `FRAME_JSON`: Minimum 2 bytes (`{}`).
   - `FRAME_BINARY`: Minimum 40 bytes (header fields).
 * **Zero-Length Frames**: Strictly invalid.
-* **Framing Violations**: If invalid magic, unsupported frame types, oversized lengths, or unexpected EOF mid-frame occur, the receiving party **must close the socket immediately**. Stream resynchronization is not supported.
+* **Framing Violations**: If unsupported frame types, oversized lengths, or unexpected EOF mid-frame occur, the receiving party **must close the socket immediately**. Stream resynchronization is not supported.
 
 ### 4. JSON Message Envelopes
 
@@ -266,7 +264,7 @@ Offset    Size        Type            Field
 
 ## E. Complete Action Reference
 
-The following actions are registered in [`ActionDispatcher`](file:///C:/Users/Admin/Documents/GitHub/A11yAdbUIAndroidBridge/app/src/main/java/net/tecwindow/a11yadbui/bridge/dispatcher/ActionDispatcher.kt) and active in `BridgeService`:
+The following actions are registered in [`ActionDispatcher`](../app/src/main/java/net/tecwindow/a11yadbui/bridge/handler/ActionDispatcher.kt) and active in `BridgeService`:
 
 ---
 
@@ -279,7 +277,7 @@ Verifies bridge liveness, socket responsiveness, and round-trip latency.
     "timestamp_ms": 1775000000000
   }
   ```
-  *(Note: `timestamp_ms` is optional; if omitted, the bridge returns `0` for timestamp).*
+  *(Note: `timestamp_ms` is optional; if omitted, the bridge returns the current device time).*
 * **Response Frame**: `FRAME_JSON`
 * **Response Payload**:
   ```json
@@ -333,6 +331,7 @@ Discovers installed applications on the device.
 | Field | Type | Default | Valid Values | Description |
 |---|---|---|---|---|
 | `include_system` | `boolean` | `true` | `true`, `false` | If `false`, filters out preinstalled and updated system packages. |
+| `system_only` | `boolean` | `false` | `true`, `false` | If `true`, returns system packages only. |
 | `include_disabled`| `boolean` | `true` | `true`, `false` | If `false`, filters out disabled applications. |
 | `launchable_only` | `boolean` | `false` | `true`, `false` | If `true`, restricts results to apps with launcher activities. |
 | `sort_by` | `string` | `"label"` | `"label"`, `"package_name"` | Primary sort key. |
@@ -370,7 +369,7 @@ Discovers installed applications on the device.
         "version_code": 2016010000,
         "is_system_app": false,
         "is_enabled": true,
-        "icon_id": "sha256:cb2765342a3e1fc53b92dc18148a1d65dfc2d4b1fa3d677284addd200126d0123"
+        "icon_id": "sha256:cb2765342a3e1fc53b92dc18148a1d65dfc2d4b1fa3d677284addd200126d012"
       }
     ]
   }
@@ -404,7 +403,7 @@ Retrieves comprehensive metadata for a specific installed package.
     "target_sdk_version": 34,
     "first_install_time_ms": 1704067200000,
     "last_update_time_ms": 1709251200000,
-    "icon_id": "sha256:cb2765342a3e1fc53b92dc18148a1d65dfc2d4b1fa3d677284addd200126d0123"
+    "icon_id": "sha256:cb2765342a3e1fc53b92dc18148a1d65dfc2d4b1fa3d677284addd200126d012"
   }
   ```
 * **Error Codes**:
@@ -431,7 +430,7 @@ Retrieves an application's visual icon or performs conditional cache validation.
     "package_name": "org.mozilla.firefox",
     "requested_size": 96,
     "preferred_format": "webp",
-    "if_none_match": "sha256:cb2765342a3e1fc53b92dc18148a1d65dfc2d4b1fa3d677284addd200126d0123"
+    "if_none_match": "sha256:cb2765342a3e1fc53b92dc18148a1d65dfc2d4b1fa3d677284addd200126d012"
   }
   ```
 * **Response Possibility 1 — Cache Hit (`if_none_match` matched)**:
@@ -440,7 +439,7 @@ Retrieves an application's visual icon or performs conditional cache validation.
     ```json
     {
       "not_modified": true,
-      "icon_id": "sha256:cb2765342a3e1fc53b92dc18148a1d65dfc2d4b1fa3d677284addd200126d0123"
+      "icon_id": "sha256:cb2765342a3e1fc53b92dc18148a1d65dfc2d4b1fa3d677284addd200126d012"
     }
     ```
 * **Response Possibility 2 — Cache Miss / New Icon**:
@@ -562,8 +561,8 @@ Retrieves requested and declared permissions, grant status, and protection level
 * **On-Device Memory LRU Cache**: The bridge maintains an in-memory LRU cache of up to 200 icons keyed by `(icon_id, size, format)` to eliminate repeated rasterization overhead.
 
 ### 2. Conditional Retrieval (`if_none_match`) Protocol
-1. Desktop checks its local disk cache (e.g. `%APPDATA%\A11yAdbUI\icons\<icon_id>.webp`).
-2. If present, desktop sends `get_icon` with `if_none_match: "<icon_id>"`.
+1. Desktop checks its local disk cache (e.g. `%LOCALAPPDATA%\A11yAdbUI\cache\icons\<icon_id>_<size>.webp`).
+2. If a file for the wanted size and format is present (`icon_id` depends on neither), desktop sends `get_icon` with `if_none_match: "<icon_id>"`.
 3. If the hash matches the on-device `icon_id`, the bridge returns JSON:
    ```json
    { "not_modified": true, "icon_id": "sha256:..." }
@@ -610,7 +609,7 @@ flowchart TD
    - Handles device selection (`-s <serial>`).
    - Polls device attachment/detachment events.
 3. **DesktopIconDiskCache**:
-   - Stores downloaded icon images in `%LOCALAPPDATA%\A11yAdbUI\cache\icons\<icon_id>.<ext>`.
+   - Stores downloaded icon images in `%LOCALAPPDATA%\A11yAdbUI\cache\icons\<icon_id>_<size>.<ext>`.
    - Loads cached images asynchronously into `QPixmap` / `QIcon` objects for the table/list views.
 4. **Accessible Status Announcements**:
    - Announce connection state changes via accessible events (e.g. `QAccessible.updateAccessibility` or screen-reader speech cues):
@@ -776,6 +775,8 @@ class DesktopBridgeClient:
         json_bytes = json.dumps(req_obj, ensure_ascii=False).encode("utf-8")
         self._sock.sendall(encode_frame(FRAME_JSON, json_bytes))
 
+        # One request at a time, so the next frame is its response. If a read fails or times out,
+        # call close(): a late response would otherwise be mistaken for the next request's.
         frame_type, frame_payload = read_frame(self._sock)
 
         if frame_type == FRAME_JSON:
@@ -813,7 +814,7 @@ The repository contains a standalone, zero-dependency Python test client in `tes
 Ensure `test-client` is in your `PYTHONPATH`:
 
 ```powershell
-$env:PYTHONPATH = "C:\Users\Admin\Documents\GitHub\A11yAdbUIAndroidBridge\test-client"
+$env:PYTHONPATH = "$PWD\test-client"   # from the repository root
 ```
 
 ### 2. Available CLI Commands
@@ -834,9 +835,9 @@ $env:PYTHONPATH = "C:\Users\Admin\Documents\GitHub\A11yAdbUIAndroidBridge\test-c
 
 ```powershell
 # 1. Run Python Unit Tests (Mock Socket Server)
-python -c "import sys; sys.path.insert(0, 'C:/Users/Admin/Documents/GitHub/A11yAdbUIAndroidBridge/test-client'); import unittest; unittest.main(module=None, argv=['unittest', 'discover', '-s', 'C:/Users/Admin/Documents/GitHub/A11yAdbUIAndroidBridge/test-client/tests', '-t', 'C:/Users/Admin/Documents/GitHub/A11yAdbUIAndroidBridge/test-client', '-v'])"
+cd test-client; python -m unittest discover -v -s tests -t .; cd ..
 
-# 2. Run Android Unit Tests (78 tests)
+# 2. Run Android Unit Tests
 $env:JAVA_HOME = "C:\Program Files\Android\Android Studio\jbr"
 .\gradlew.bat testDebugUnitTest
 
@@ -860,7 +861,7 @@ $env:JAVA_HOME = "C:\Program Files\Android\Android Studio\jbr"
 | `ICON_NOT_FOUND` | Application has no visual icon or rasterization failed. | Display generic default application icon. |
 | `FRAME_TOO_LARGE` | Message exceeds 10 MiB limit. | Reduce batch sizes or pagination. |
 | `TIMEOUT` | Action timed out inside the bridge. | Retry with backoff. |
-| `INTERNAL_ERROR` | Unhandled exception on Android device. | Inspect Android Logcat (`adb logcat -s A11yAdbUIBridge`). |
+| `INTERNAL_ERROR` | Unhandled exception on Android device. | Inspect Android Logcat (`adb logcat -s A11yBridge`). |
 
 ### 2. Operational Failure Modes & Solutions
 
@@ -873,7 +874,7 @@ $env:JAVA_HOME = "C:\Program Files\Android\Android Studio\jbr"
    - If the Android OS terminates `BridgeService`, subsequent connection attempts fail.
    - Desktop client detects connection refusal and automatically executes `adb shell am start -n net.tecwindow.a11yadbui.bridge/.MainActivity` to restart the service before retrying connection.
 4. **Android Package Visibility (API 30+)**:
-   - The Bridge queries `packageManager.getInstalledPackages(0)` from its own process context. No `<queries>` elements are restricted because the Bridge is installed with full device permissions on debug builds.
+   - The Bridge queries `packageManager.getInstalledPackages(0)` from its own process context. Android 11 and later hide most packages from an app by default, so the Bridge declares `QUERY_ALL_PACKAGES`. Publishing it on Google Play would require a declaration for that permission.
 
 ---
 

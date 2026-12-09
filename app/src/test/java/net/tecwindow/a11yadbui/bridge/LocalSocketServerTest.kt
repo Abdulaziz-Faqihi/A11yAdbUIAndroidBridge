@@ -1,6 +1,5 @@
 package net.tecwindow.a11yadbui.bridge
 
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import net.tecwindow.a11yadbui.bridge.device.MockDeviceInfoProvider
 import net.tecwindow.a11yadbui.bridge.handler.ActionDispatcher
@@ -17,10 +16,12 @@ import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.IOException
 import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -89,7 +90,7 @@ class LocalSocketServerTest {
         // Send bad framing: 0-length frame
         pair2.clientSocket.outputStream.write(byteArrayOf(0, 0, 0, 0, 1))
         pair2.clientSocket.outputStream.flush()
-        delay(200)
+        assertNull("server must close the broken client", FrameReader(pair2.clientSocket.inputStream).readFrame())
 
         // Verify server is STILL running after broken client!
         assertTrue(server.isRunning)
@@ -114,6 +115,63 @@ class LocalSocketServerTest {
 
         // Stop server
         server.stop()
+        assertFalse(server.isRunning)
+    }
+
+    @Test
+    fun testUntrustedPeerIsRejected() {
+        val serverSocket = MockBridgeServerSocket()
+        val server = LocalSocketServer(
+            actionDispatcher = ActionDispatcher(PingActionHandler(MockDeviceInfoProvider())),
+            serverSocketFactory = { serverSocket }
+        )
+        server.start()
+
+        val untrusted = MockBridgeSocketPair(serverTrustsClient = false)
+        serverSocket.incomingConnections.offer(untrusted.serverSocket)
+
+        assertNull(FrameReader(untrusted.clientSocket.inputStream).readFrame())
+        assertEquals(0, server.activeSessionCount)
+        server.stop()
+    }
+
+    @Test
+    fun testClosedSessionIsForgottenWithoutANewConnection() {
+        val serverSocket = MockBridgeServerSocket()
+        val server = LocalSocketServer(
+            actionDispatcher = ActionDispatcher(PingActionHandler(MockDeviceInfoProvider())),
+            serverSocketFactory = { serverSocket }
+        )
+        server.start()
+
+        val pair = MockBridgeSocketPair()
+        serverSocket.incomingConnections.offer(pair.serverSocket)
+        pair.clientSocket.outputStream.write(byteArrayOf(0, 0, 0, 0, 1))
+        pair.clientSocket.outputStream.flush()
+        assertNull(FrameReader(pair.clientSocket.inputStream).readFrame())
+
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+        while (server.activeSessionCount > 0 && System.nanoTime() < deadline) Thread.sleep(5)
+        assertEquals(0, server.activeSessionCount)
+        server.stop()
+    }
+
+    @Test
+    fun testPermanentAcceptFailureStopsTheServer() {
+        val failed = CountDownLatch(1)
+        val server = LocalSocketServer(
+            actionDispatcher = ActionDispatcher(),
+            serverSocketFactory = {
+                object : BridgeServerSocket {
+                    override fun accept(): BridgeSocket = throw IOException("broken")
+                    override fun close() {}
+                }
+            },
+            onFatalError = { failed.countDown() }
+        )
+        server.start()
+
+        assertTrue("onFatalError was not called", failed.await(15, TimeUnit.SECONDS))
         assertFalse(server.isRunning)
     }
 }

@@ -1,0 +1,9 @@
+<resources>
+    <string name="app_name">A11yAdbUI Android Bridge</string>
+    <string name="status_running">الجسر يعمل</string>
+    <string name="status_stopped">الجسر متوقف</string>
+    <string name="status_failed">تعذر تشغيل الجسر: %1$s</string>
+    <string name="action_start">تشغيل الجسر</string>
+    <string name="action_stop">إيقاف الجسر</string>
+    <string name="notification_channel_name">حالة الجسر</string>
+</resources>

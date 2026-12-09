@@ -1,25 +1,32 @@
 package net.tecwindow.a11yadbui.bridge.transport
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import net.tecwindow.a11yadbui.bridge.handler.ActionDispatcher
 import net.tecwindow.a11yadbui.bridge.handler.ActionExecutionResult
 import net.tecwindow.a11yadbui.bridge.logging.BridgeLogger
 import net.tecwindow.a11yadbui.bridge.protocol.BridgeException
 import net.tecwindow.a11yadbui.bridge.protocol.BridgeFrame
+import net.tecwindow.a11yadbui.bridge.protocol.BridgeRequest
 import net.tecwindow.a11yadbui.bridge.protocol.BridgeResponse
 import net.tecwindow.a11yadbui.bridge.protocol.ErrorCode
 import net.tecwindow.a11yadbui.bridge.protocol.FrameReader
 import net.tecwindow.a11yadbui.bridge.protocol.FrameWriter
 import net.tecwindow.a11yadbui.bridge.protocol.FramingException
+import net.tecwindow.a11yadbui.bridge.protocol.InvalidRequestException
 import net.tecwindow.a11yadbui.bridge.protocol.JsonProtocolCodec
 import net.tecwindow.a11yadbui.bridge.protocol.ProtocolConstants
+import org.json.JSONObject
 import java.io.Closeable
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicBoolean
@@ -27,13 +34,16 @@ import java.util.concurrent.atomic.AtomicBoolean
 class ClientSession(
     private val socket: BridgeSocket,
     private val actionDispatcher: ActionDispatcher,
-    parentScope: CoroutineScope
+    parentScope: CoroutineScope,
+    private val requestTimeoutMs: Long = ProtocolConstants.REQUEST_TIMEOUT_MS,
+    private val onClosed: (ClientSession) -> Unit = {}
 ) : Closeable {
 
     private val sessionJob = Job(parentScope.coroutineContext[Job])
     private val sessionScope = CoroutineScope(parentScope.coroutineContext + sessionJob)
     private val isClosedFlag = AtomicBoolean(false)
     private val writeMutex = Mutex()
+    private val requestSlots = Semaphore(ProtocolConstants.MAX_CONCURRENT_REQUESTS)
 
     private val frameReader = FrameReader(socket.inputStream)
     private val frameWriter = FrameWriter(socket.outputStream)
@@ -69,10 +79,12 @@ class ClientSession(
                     break
                 }
 
-                // Process each request frame asynchronously to support concurrent multiplexing
+                // Requests run concurrently. Stop reading once the limit is reached, which makes the
+                // client wait instead of letting it queue unbounded work.
+                requestSlots.acquire()
                 sessionScope.launch(Dispatchers.IO) {
                     processFrame(frame)
-                }
+                }.invokeOnCompletion { requestSlots.release() }
             }
         } finally {
             close()
@@ -80,67 +92,76 @@ class ClientSession(
     }
 
     private suspend fun processFrame(frame: BridgeFrame) {
-        if (frame.type == ProtocolConstants.FRAME_JSON) {
-            try {
-                val request = JsonProtocolCodec.decodeRequest(frame)
-                BridgeLogger.d("Received request: action=${request.action}, requestId=${request.requestId}")
-                when (val result = actionDispatcher.dispatch(request)) {
-                    is ActionExecutionResult.Json -> {
-                        val responseFrame = JsonProtocolCodec.encodeResponse(result.response)
-                        sendFrame(responseFrame)
-                    }
-                    is ActionExecutionResult.Binary -> {
-                        sendFrame(result.frame)
-                    }
-                }
-            } catch (e: BridgeException) {
-                BridgeLogger.w("Protocol error from $peerName: ${e.message}")
-                val errorResponse = BridgeResponse.error(
-                    requestId = e.requestId ?: "unknown",
-                    action = e.action ?: "unknown",
-                    code = e.code,
-                    message = e.message ?: "Protocol error",
-                    details = e.details
-                )
-                try {
-                    val errorFrame = JsonProtocolCodec.encodeResponse(errorResponse)
-                    sendFrame(errorFrame)
-                } catch (sendEx: Throwable) {
-                    BridgeLogger.w("Failed to send error response to $peerName: ${sendEx.message}")
-                }
-            } catch (e: Throwable) {
-                BridgeLogger.e("Unexpected error processing frame from $peerName: ${e.message}", e)
-                val errorResponse = BridgeResponse.error(
-                    requestId = "unknown",
-                    action = "unknown",
-                    code = ErrorCode.INTERNAL_ERROR,
-                    message = e.message ?: "Internal server error"
-                )
-                try {
-                    val errorFrame = JsonProtocolCodec.encodeResponse(errorResponse)
-                    sendFrame(errorFrame)
-                } catch (sendEx: Throwable) {
-                    BridgeLogger.w("Failed to send error response to $peerName: ${sendEx.message}")
-                }
+        var requestId = UNKNOWN
+        var action = UNKNOWN
+        val response = try {
+            if (frame.type != ProtocolConstants.FRAME_JSON) {
+                throw InvalidRequestException("Unsupported incoming frame type: ${frame.type}")
             }
-        } else {
-            BridgeLogger.w("Unexpected frame type received from client $peerName: ${frame.type}")
-            val errorResponse = BridgeResponse.error(
-                requestId = "unknown",
-                action = "unknown",
-                code = ErrorCode.INVALID_REQUEST,
-                message = "Unsupported incoming frame type: ${frame.type}"
+            val request = JsonProtocolCodec.decodeRequest(frame)
+            requestId = request.requestId
+            action = request.action
+            BridgeLogger.d("Received request: action=$action, requestId=$requestId")
+
+            when (val result = dispatchWithTimeout(request)) {
+                is ActionExecutionResult.Json -> JsonProtocolCodec.encodeResponse(result.response)
+                is ActionExecutionResult.Binary -> result.frame
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: BridgeException) {
+            BridgeLogger.w("Protocol error from $peerName: ${e.message}")
+            requestId = e.requestId ?: requestId
+            action = e.action ?: action
+            errorFrame(requestId, action, e.code, e.message ?: "Protocol error", e.details)
+        } catch (e: Throwable) {
+            BridgeLogger.e("Unexpected error processing frame from $peerName: ${e.message}", e)
+            errorFrame(requestId, action, ErrorCode.INTERNAL_ERROR, e.message ?: "Internal server error")
+        }
+
+        if (response.payload.size > ProtocolConstants.MAX_FRAME_SIZE) {
+            BridgeLogger.w("Response to $requestId is too large: ${response.payload.size} bytes")
+            sendFrame(
+                errorFrame(
+                    requestId,
+                    action,
+                    ErrorCode.FRAME_TOO_LARGE,
+                    "Response of ${response.payload.size} bytes exceeds the limit of ${ProtocolConstants.MAX_FRAME_SIZE} bytes."
+                )
             )
-            try {
-                val errorFrame = JsonProtocolCodec.encodeResponse(errorResponse)
-                sendFrame(errorFrame)
-            } catch (sendEx: Throwable) {
-                BridgeLogger.w("Failed to send error response to $peerName: ${sendEx.message}")
-            }
+        } else {
+            sendFrame(response)
         }
     }
 
-    suspend fun sendFrame(frame: BridgeFrame) {
+    /**
+     * Runs the handler in its own coroutine, so that the timeout fires even while the handler is
+     * stuck in a blocking system call that cannot be cancelled.
+     */
+    private suspend fun dispatchWithTimeout(request: BridgeRequest): ActionExecutionResult {
+        val work = sessionScope.async(Dispatchers.IO) { actionDispatcher.dispatch(request) }
+        return withTimeoutOrNull(requestTimeoutMs) { work.await() } ?: run {
+            work.cancel()
+            throw BridgeException(
+                code = ErrorCode.TIMEOUT,
+                message = "Action '${request.action}' timed out after $requestTimeoutMs ms.",
+                requestId = request.requestId,
+                action = request.action
+            )
+        }
+    }
+
+    private fun errorFrame(
+        requestId: String,
+        action: String,
+        code: String,
+        message: String,
+        details: JSONObject? = null
+    ): BridgeFrame = JsonProtocolCodec.encodeResponse(
+        BridgeResponse.error(requestId, action, code, message, details)
+    )
+
+    private suspend fun sendFrame(frame: BridgeFrame) {
         if (isClosedFlag.get()) return
         writeMutex.withLock {
             try {
@@ -163,6 +184,11 @@ class ClientSession(
                 socket.close()
             } catch (_: Throwable) {
             }
+            onClosed(this)
         }
+    }
+
+    private companion object {
+        const val UNKNOWN = "unknown"
     }
 }

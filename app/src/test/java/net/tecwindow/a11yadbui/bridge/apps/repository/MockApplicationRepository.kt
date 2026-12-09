@@ -14,7 +14,7 @@ class MockApplicationRepository(
 
     override suspend fun getInstalledApps(filter: AppFilter): List<AppItem> {
         val filtered = appItems.filter { app ->
-            val systemMatch = filter.includeSystem || !app.isSystemApp
+            val systemMatch = if (app.isSystemApp) filter.includeSystem else filter.includeUser
             val enabledMatch = filter.includeDisabled || app.isEnabled
             systemMatch && enabledMatch
         }

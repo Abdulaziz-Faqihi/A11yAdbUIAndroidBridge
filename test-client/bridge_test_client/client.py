@@ -10,11 +10,10 @@ from .protocol import (
     FRAME_BINARY,
     FRAME_JSON,
     BinaryIconFrame,
-    BridgeError,
-    FramingError,
     ProtocolError,
     create_json_request,
-    parse_json_response,
+    decode_json_response,
+    raise_for_error,
     read_frame,
 )
 
@@ -31,13 +30,15 @@ class BridgeClient:
 
     def connect(self) -> None:
         """Connects to the bridge socket."""
+        with self._lock:
+            self._connect_locked()
+
+    def _connect_locked(self) -> socket.socket:
         if self._sock is not None:
-            return
+            return self._sock
         try:
-            sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-            sock.settimeout(self.timeout)
-            sock.connect((self.host, self.port))
-            self._sock = sock
+            self._sock = socket.create_connection((self.host, self.port), timeout=self.timeout)
+            return self._sock
         except ConnectionRefusedError as e:
             raise ConnectionError(
                 f"Connection refused at {self.host}:{self.port}. "
@@ -51,16 +52,19 @@ class BridgeClient:
     def close(self) -> None:
         """Closes the socket connection cleanly."""
         with self._lock:
-            if self._sock is not None:
-                try:
-                    self._sock.shutdown(socket.SHUT_RDWR)
-                except Exception:
-                    pass
-                try:
-                    self._sock.close()
-                except Exception:
-                    pass
-                self._sock = None
+            self._close_locked()
+
+    def _close_locked(self) -> None:
+        if self._sock is not None:
+            try:
+                self._sock.shutdown(socket.SHUT_RDWR)
+            except Exception:
+                pass
+            try:
+                self._sock.close()
+            except Exception:
+                pass
+            self._sock = None
 
     def __enter__(self) -> BridgeClient:
         self.connect()
@@ -73,31 +77,51 @@ class BridgeClient:
     def is_connected(self) -> bool:
         return self._sock is not None
 
-    def _ensure_connected(self) -> socket.socket:
-        if self._sock is None:
-            self.connect()
-        assert self._sock is not None
-        return self._sock
+    def _exchange(self, requests: dict[str, bytes]) -> dict[str, tuple[int, Any]]:
+        """
+        Sends request frames and reads until each request ID has its response, in any order.
+
+        Anything that leaves unread replies or half a frame behind (a timeout, a broken frame, a
+        reply nobody asked for) closes the connection, so that the next call starts clean.
+        """
+        with self._lock:
+            sock = self._connect_locked()
+            deadline = time.monotonic() + self.timeout
+            responses: dict[str, tuple[int, Any]] = {}
+            try:
+                for frame in requests.values():
+                    sock.settimeout(max(deadline - time.monotonic(), 0.001))
+                    sock.sendall(frame)
+
+                while len(responses) < len(requests):
+                    frame_type, payload = read_frame(sock, deadline)
+                    if frame_type == FRAME_JSON:
+                        response: Any = decode_json_response(payload)
+                        req_id = response.get("request_id")
+                        # The bridge could not read the ID, so the error cannot be matched to a request.
+                        if req_id == "unknown" and req_id not in requests:
+                            raise_for_error(response)
+                    else:
+                        response = BinaryIconFrame.decode(payload)
+                        req_id = response.request_id
+                    if req_id not in requests or req_id in responses:
+                        raise ProtocolError(f"Received a response for unexpected request_id '{req_id}'")
+                    responses[req_id] = (frame_type, response)
+            except socket.timeout as e:
+                self._close_locked()
+                raise TimeoutError(f"No response from the bridge within {self.timeout}s") from e
+            except BaseException:
+                self._close_locked()
+                raise
+            return responses
 
     def send_request(self, action: str, payload: dict[str, Any] | None = None, request_id: str | None = None) -> tuple[int, Any]:
         """Sends a JSON request and waits for the correlated response frame (JSON or Binary)."""
-        sock = self._ensure_connected()
         req_id, req_bytes = create_json_request(action, payload, request_id)
-
-        with self._lock:
-            sock.sendall(req_bytes)
-            frame_type, frame_payload = read_frame(sock)
-
+        frame_type, response = self._exchange({req_id: req_bytes})[req_id]
         if frame_type == FRAME_JSON:
-            resp_dict = parse_json_response(frame_payload, expected_request_id=req_id)
-            return FRAME_JSON, resp_dict
-        elif frame_type == FRAME_BINARY:
-            icon_frame = BinaryIconFrame.decode(frame_payload)
-            if icon_frame.request_id != req_id:
-                raise ProtocolError(f"Binary frame request_id mismatch: expected '{req_id}', got '{icon_frame.request_id}'")
-            return FRAME_BINARY, icon_frame
-        else:
-            raise FramingError(f"Unsupported frame type received: {frame_type}")
+            raise_for_error(response)
+        return frame_type, response
 
     def ping(self, timestamp_ms: int | None = None) -> dict[str, Any]:
         """Sends a ping request and returns response payload."""
@@ -122,6 +146,7 @@ class BridgeClient:
         launchable_only: bool = True,
         sort_by: str = "label",
         sort_order: str = "asc",
+        system_only: bool = False,
     ) -> dict[str, Any]:
         """Retrieves installed applications matching filters."""
         payload = {
@@ -131,6 +156,8 @@ class BridgeClient:
             "sort_by": sort_by,
             "sort_order": sort_order,
         }
+        if system_only:
+            payload["system_only"] = True
         _, resp = self.send_request("get_apps", payload)
         return resp.get("payload", {})
 
@@ -180,34 +207,7 @@ class BridgeClient:
         """
         Dispatches multiple requests concurrently over the single connection,
         reads all responses, and maps each response to its originating request ID.
+
+        Error responses are returned like any other (with "success": False), not raised.
         """
-        sock = self._ensure_connected()
-        req_map: dict[str, tuple[str, dict[str, Any]]] = {}
-        frames_to_send: list[bytes] = []
-
-        for action, payload in requests:
-            req_id, req_bytes = create_json_request(action, payload)
-            req_map[req_id] = (action, payload)
-            frames_to_send.append(req_bytes)
-
-        responses: dict[str, tuple[int, Any]] = {}
-
-        with self._lock:
-            # Send all requests in flight
-            for frame_bytes in frames_to_send:
-                sock.sendall(frame_bytes)
-
-            # Receive all responses
-            for _ in range(len(requests)):
-                frame_type, frame_payload = read_frame(sock)
-                if frame_type == FRAME_JSON:
-                    resp_dict = parse_json_response(frame_payload)
-                    req_id = resp_dict.get("request_id", "unknown")
-                    responses[req_id] = (FRAME_JSON, resp_dict)
-                elif frame_type == FRAME_BINARY:
-                    icon_frame = BinaryIconFrame.decode(frame_payload)
-                    responses[icon_frame.request_id] = (FRAME_BINARY, icon_frame)
-                else:
-                    raise FramingError(f"Unsupported frame type received during concurrency test: {frame_type}")
-
-        return responses
+        return self._exchange(dict(create_json_request(action, payload) for action, payload in requests))

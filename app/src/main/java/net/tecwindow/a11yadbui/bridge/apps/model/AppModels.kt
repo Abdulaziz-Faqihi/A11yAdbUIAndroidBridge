@@ -2,6 +2,8 @@ package net.tecwindow.a11yadbui.bridge.apps.model
 
 import net.tecwindow.a11yadbui.bridge.protocol.InvalidArgumentException
 import org.json.JSONObject
+import java.text.Collator
+import java.util.Locale
 
 data class AppItem(
     val packageName: String,
@@ -71,6 +73,7 @@ enum class SortDirection {
 
 data class AppFilter(
     val includeSystem: Boolean = true,
+    val includeUser: Boolean = true,
     val includeDisabled: Boolean = true,
     val launchableOnly: Boolean = false,
     val sortBy: SortField = SortField.LABEL,
@@ -83,48 +86,7 @@ data class AppFilter(
             requestId: String? = null,
             action: String? = null
         ): AppFilter {
-            // Check for contradictory or mutually exclusive parameters
-            val hasUserOnly = payload.has("user_only")
-            val hasSystemOnly = payload.has("system_only")
-            val hasFilter = payload.has("filter")
-            val hasScope = payload.has("scope")
-            val hasIncludeSystem = payload.has("include_system")
-
-            if (hasUserOnly && hasSystemOnly) {
-                val u = payload.optBoolean("user_only", false)
-                val s = payload.optBoolean("system_only", false)
-                if (u && s) {
-                    throw InvalidArgumentException(
-                        "Contradictory filter parameters: 'user_only' and 'system_only' cannot both be true.",
-                        requestId,
-                        action
-                    )
-                }
-            }
-
-            if (hasFilter && hasSystemOnly) {
-                val f = payload.optString("filter").trim().lowercase()
-                val s = payload.optBoolean("system_only", false)
-                if (f == "user" && s) {
-                    throw InvalidArgumentException(
-                        "Contradictory filter parameters: filter='user' conflicts with system_only=true.",
-                        requestId,
-                        action
-                    )
-                }
-            }
-
-            if (hasScope && hasFilter) {
-                val sc = payload.optString("scope").trim().uppercase()
-                val fi = payload.optString("filter").trim().lowercase()
-                if (sc == "USER_ONLY" && (fi == "system" || fi == "system_only")) {
-                    throw InvalidArgumentException(
-                        "Contradictory filter parameters: scope='$sc' conflicts with filter='$fi'.",
-                        requestId,
-                        action
-                    )
-                }
-            }
+            val scope = resolveScope(payload, requestId, action)
 
             // Check sort_order vs sort_direction conflict
             if (payload.has("sort_order") && payload.has("sort_direction")) {
@@ -139,59 +101,11 @@ data class AppFilter(
                 }
             }
 
-            // Canonical protocol field for system apps filtering: include_system
-            val includeSystem = if (hasIncludeSystem) {
-                val v = payload.opt("include_system")
-                if (v !is Boolean) {
-                    throw InvalidArgumentException(
-                        "Field 'include_system' must be a boolean.",
-                        requestId,
-                        action
-                    )
-                }
-                v
-            } else if (hasUserOnly) {
-                !payload.optBoolean("user_only", false)
-            } else if (hasSystemOnly) {
-                // If system_only is true, system apps are included
-                true
-            } else if (hasFilter) {
-                val f = payload.optString("filter").trim().lowercase()
-                f != "user"
-            } else {
-                // Default: true (all applications)
-                true
-            }
-
             // Canonical protocol field for disabled apps: include_disabled
-            val includeDisabled = if (payload.has("include_disabled")) {
-                val v = payload.opt("include_disabled")
-                if (v !is Boolean) {
-                    throw InvalidArgumentException(
-                        "Field 'include_disabled' must be a boolean.",
-                        requestId,
-                        action
-                    )
-                }
-                v
-            } else {
-                true
-            }
+            val includeDisabled = optionalBoolean(payload, "include_disabled", requestId, action) ?: true
 
             // Canonical protocol field for launchable filter: launchable_only
-            val launchableOnly = if (payload.has("launchable_only")) {
-                val v = payload.opt("launchable_only")
-                if (v !is Boolean) {
-                    throw InvalidArgumentException(
-                        "Field 'launchable_only' must be a boolean.",
-                        requestId,
-                        action
-                    )
-                }
-                v
-            } else {
-                false
-            }
+            val launchableOnly = optionalBoolean(payload, "launchable_only", requestId, action) ?: false
 
             // Canonical protocol field for sort field: sort_by ("label" | "package_name")
             val sortBy = if (payload.has("sort_by")) {
@@ -228,21 +142,81 @@ data class AppFilter(
             }
 
             return AppFilter(
-                includeSystem = includeSystem,
+                includeSystem = scope != AppScope.USER,
+                includeUser = scope != AppScope.SYSTEM,
                 includeDisabled = includeDisabled,
                 launchableOnly = launchableOnly,
                 sortBy = sortBy,
                 sortDirection = sortDirection
             )
         }
+
+        /**
+         * Resolves the canonical `include_system` field and its aliases (`user_only`, `system_only`,
+         * `filter`, `scope`) to one scope. Parameters that ask for different scopes are rejected.
+         */
+        private fun resolveScope(payload: JSONObject, requestId: String?, action: String?): AppScope {
+            val requested = LinkedHashMap<String, AppScope>()
+
+            val includeSystem = optionalBoolean(payload, "include_system", requestId, action)
+            if (includeSystem == false) requested["include_system=false"] = AppScope.USER
+            if (optionalBoolean(payload, "user_only", requestId, action) == true) {
+                requested["user_only=true"] = AppScope.USER
+            }
+            if (optionalBoolean(payload, "system_only", requestId, action) == true) {
+                requested["system_only=true"] = AppScope.SYSTEM
+            }
+            for (field in listOf("filter", "scope")) {
+                if (!payload.has(field)) continue
+                val value = payload.optString(field).trim().lowercase()
+                requested["$field='$value'"] = when (value) {
+                    "all" -> AppScope.ALL
+                    "user", "user_only" -> AppScope.USER
+                    "system", "system_only" -> AppScope.SYSTEM
+                    else -> throw InvalidArgumentException(
+                        "Invalid value for '$field': '$value'. Allowed values are 'all', 'user' or 'system'.",
+                        requestId,
+                        action
+                    )
+                }
+            }
+            // include_system=true is compatible with "all" and "system", but not with "user".
+            if (includeSystem == true && AppScope.USER in requested.values) {
+                requested["include_system=true"] = AppScope.ALL
+            }
+
+            if (requested.values.toSet().size > 1) {
+                throw InvalidArgumentException(
+                    "Contradictory filter parameters: ${requested.keys.joinToString()}.",
+                    requestId,
+                    action
+                )
+            }
+            return requested.values.firstOrNull() ?: AppScope.ALL
+        }
+
+        private fun optionalBoolean(
+            payload: JSONObject,
+            field: String,
+            requestId: String?,
+            action: String?
+        ): Boolean? {
+            if (!payload.has(field)) return null
+            return payload.opt(field) as? Boolean
+                ?: throw InvalidArgumentException("Field '$field' must be a boolean.", requestId, action)
+        }
     }
 }
+
+private enum class AppScope { ALL, USER, SYSTEM }
 
 fun List<AppItem>.applySorting(filter: AppFilter): List<AppItem> {
     val comparator = when (filter.sortBy) {
         SortField.LABEL -> {
+            // Order labels by the device language's rules, ignoring case.
+            val collator = Collator.getInstance(Locale.getDefault()).apply { strength = Collator.SECONDARY }
             val labelComparator = Comparator<AppItem> { a, b ->
-                val cmp = a.label.compareTo(b.label, ignoreCase = true)
+                val cmp = collator.compare(a.label, b.label)
                 if (cmp != 0) cmp else a.packageName.compareTo(b.packageName, ignoreCase = true)
             }
             if (filter.sortDirection == SortDirection.DESC) labelComparator.reversed() else labelComparator

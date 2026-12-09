@@ -1,5 +1,6 @@
 package net.tecwindow.a11yadbui.bridge.handler
 
+import kotlinx.coroutines.CancellationException
 import net.tecwindow.a11yadbui.bridge.logging.BridgeLogger
 import net.tecwindow.a11yadbui.bridge.protocol.BridgeException
 import net.tecwindow.a11yadbui.bridge.protocol.BridgeRequest
@@ -32,6 +33,8 @@ class ActionDispatcher(
             val result = handler.handle(request)
             BridgeLogger.d("Handled request successfully: action=${request.action}, requestId=${request.requestId}")
             result
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: BridgeException) {
             BridgeLogger.w("Bridge exception handling action ${request.action}: ${e.message}", e)
             ActionExecutionResult.Json(

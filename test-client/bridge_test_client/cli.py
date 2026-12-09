@@ -13,6 +13,8 @@ from .protocol import (
     FRAME_JSON,
     BinaryIconFrame,
     BridgeError,
+    FramingError,
+    ProtocolError,
     validate_image_bytes,
 )
 
@@ -28,9 +30,9 @@ def format_timestamp_ms(ts: int | None) -> str:
 
 def cmd_ping(client: BridgeClient, args: argparse.Namespace) -> int:
     print(f"Connecting to {client.host}:{client.port}...")
-    start_time = time.perf_counter()
     with client:
         print("Connected.")
+        start_time = time.perf_counter()
         req_ts = int(time.time() * 1000)
         payload = client.ping(req_ts)
         elapsed_ms = (time.perf_counter() - start_time) * 1000
@@ -62,14 +64,14 @@ def cmd_capabilities(client: BridgeClient, args: argparse.Namespace) -> int:
 
 
 def cmd_apps(client: BridgeClient, args: argparse.Namespace) -> int:
-    include_system = bool(args.include_system or args.system_only)
-    include_disabled = not bool(args.exclude_disabled)
-    launchable_only = not bool(args.all_apps) and not bool(args.not_launchable)
+    include_system = args.include_system or args.system_only
+    include_disabled = not args.exclude_disabled
+    launchable_only = not args.all_apps
 
     print(f"Connecting to {client.host}:{client.port}...")
     with client:
         print(
-            f"Querying applications (include_system={include_system}, "
+            f"Querying applications (include_system={include_system}, system_only={args.system_only}, "
             f"include_disabled={include_disabled}, launchable_only={launchable_only}, "
             f"sort_by={args.sort_by}, sort_order={args.sort_order})..."
         )
@@ -79,6 +81,7 @@ def cmd_apps(client: BridgeClient, args: argparse.Namespace) -> int:
             launchable_only=launchable_only,
             sort_by=args.sort_by,
             sort_order=args.sort_order,
+            system_only=args.system_only,
         )
 
         apps = data.get("apps", [])
@@ -178,10 +181,7 @@ def cmd_icon(client: BridgeClient, args: argparse.Namespace) -> int:
     size = args.size
     fmt = args.format.lower()
 
-    output_dir = args.output_dir or "output"
-    os.makedirs(output_dir, exist_ok=True)
-
-    filename = args.output or os.path.join(output_dir, f"{pkg_name}_{size}.{fmt}")
+    filename = args.output or os.path.join(args.output_dir, f"{pkg_name}_{size}.{fmt}")
 
     print(f"Connecting to {client.host}:{client.port}...")
     with client:
@@ -201,6 +201,7 @@ def cmd_icon(client: BridgeClient, args: argparse.Namespace) -> int:
             assert isinstance(result, BinaryIconFrame)
             is_valid, validation_msg = validate_image_bytes(result.mime_type, result.image_bytes)
 
+            os.makedirs(os.path.dirname(os.path.abspath(filename)), exist_ok=True)
             with open(filename, "wb") as f:
                 f.write(result.image_bytes)
 
@@ -290,7 +291,8 @@ def cmd_test_concurrency(client: BridgeClient, args: argparse.Namespace) -> int:
             if frame_type == FRAME_JSON:
                 action = resp.get("action")
                 success = resp.get("success")
-                print(f"  [PASS] Request {req_id[:8]}... ({action}): success={success}")
+                outcome = "OK" if success else resp.get("error", {}).get("code")
+                print(f"  [PASS] Request {req_id[:8]}... ({action}): {outcome}")
             elif frame_type == FRAME_BINARY:
                 print(f"  [PASS] Request {req_id[:8]}... (icon): binary frame received")
 
@@ -449,13 +451,14 @@ def main(argv: list[str] | None = None) -> int:
 
     # apps
     apps_p = subparsers.add_parser("apps", help="List installed applications")
-    apps_p.add_argument("--include-system", action="store_true", help="Include system applications")
-    apps_p.add_argument("--system-only", action="store_true", help="Include system applications (alias)")
-    apps_p.add_argument("--user-only", action="store_true", help="Restrict to user applications")
+    scope_g = apps_p.add_mutually_exclusive_group()
+    scope_g.add_argument("--user-only", action="store_true", help="List user applications only (default)")
+    scope_g.add_argument("--include-system", action="store_true", help="List user and system applications")
+    scope_g.add_argument("--system-only", action="store_true", help="List system applications only")
     apps_p.add_argument("--exclude-disabled", action="store_true", help="Exclude disabled packages")
-    apps_p.add_argument("--launchable-only", action="store_true", default=True, help="Restrict to launchable apps (default: True)")
-    apps_p.add_argument("--all-apps", action="store_true", help="Disable launchable filter and include all apps")
-    apps_p.add_argument("--not-launchable", action="store_true", help="Do not restrict to launchable apps")
+    launch_g = apps_p.add_mutually_exclusive_group()
+    launch_g.add_argument("--launchable-only", action="store_true", help="List launchable apps only (default)")
+    launch_g.add_argument("--all-apps", "--not-launchable", action="store_true", help="Also list apps that have no launcher icon")
     apps_p.add_argument("--sort-by", choices=["label", "package_name"], default="label", help="Sort field (default: label)")
     apps_p.add_argument("--sort-order", choices=["asc", "desc"], default="asc", help="Sort order (default: asc)")
     apps_p.add_argument("--limit", type=int, default=50, help="Maximum number of apps to display (default: 50, 0=all)")
@@ -519,8 +522,11 @@ def main(argv: list[str] | None = None) -> int:
         else:
             parser.print_help()
             return 1
-    except ConnectionError as e:
+    except (ConnectionError, TimeoutError, EOFError) as e:
         print(f"\n[CONNECTION ERROR] {e}")
+        return 1
+    except (FramingError, ProtocolError) as e:
+        print(f"\n[FRAMING ERROR] {e}")
         return 1
     except BridgeError as e:
         print(f"\n[BRIDGE ERROR] {e.code}: {e.message}")

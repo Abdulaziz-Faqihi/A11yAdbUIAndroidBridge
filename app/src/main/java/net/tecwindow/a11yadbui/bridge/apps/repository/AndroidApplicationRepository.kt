@@ -44,7 +44,7 @@ class AndroidApplicationRepository(
         }
 
         val packages = try {
-            packageManager.getInstalledPackages(0)
+            packageManager.installedPackagesCompat()
         } catch (e: Exception) {
             BridgeLogger.e("Failed to get installed packages: ${e.message}", e)
             emptyList()
@@ -64,7 +64,7 @@ class AndroidApplicationRepository(
                 val isSystemApp = (appInfo.flags and ApplicationInfo.FLAG_SYSTEM) != 0 ||
                         (appInfo.flags and ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0
 
-                if (!filter.includeSystem && isSystemApp) {
+                if (if (isSystemApp) !filter.includeSystem else !filter.includeUser) {
                     continue
                 }
 
@@ -106,7 +106,7 @@ class AndroidApplicationRepository(
     override suspend fun getAppDetails(packageName: String): AppDetails? = withContext(Dispatchers.IO) {
         val packageManager = context.packageManager
         try {
-            val pkgInfo = packageManager.getPackageInfo(packageName, 0)
+            val pkgInfo = packageManager.packageInfoCompat(packageName, 0)
             val appInfo = pkgInfo.applicationInfo ?: return@withContext null
 
             val rawLabel = try {
@@ -135,11 +135,7 @@ class AndroidApplicationRepository(
             }
 
             val codePath = appInfo.sourceDir ?: ""
-            val minSdk = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                appInfo.minSdkVersion
-            } else {
-                21
-            }
+            val minSdk = appInfo.minSdkVersion
             val targetSdk = appInfo.targetSdkVersion
 
             AppDetails(
@@ -168,7 +164,7 @@ class AndroidApplicationRepository(
     override suspend fun getAppPermissions(packageName: String): AppPermissions? = withContext(Dispatchers.IO) {
         val packageManager = context.packageManager
         try {
-            val pkgInfo = packageManager.getPackageInfo(packageName, PackageManager.GET_PERMISSIONS)
+            val pkgInfo = packageManager.packageInfoCompat(packageName, PackageManager.GET_PERMISSIONS)
 
             val requestedList = mutableListOf<PermissionItem>()
             var grantedCount = 0
@@ -235,6 +231,20 @@ class AndroidApplicationRepository(
             null
         }
     }
+
+    private fun PackageManager.installedPackagesCompat(): List<PackageInfo> =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            getInstalledPackages(PackageManager.PackageInfoFlags.of(0))
+        } else {
+            getInstalledPackages(0)
+        }
+
+    private fun PackageManager.packageInfoCompat(packageName: String, flags: Int): PackageInfo =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            getPackageInfo(packageName, PackageManager.PackageInfoFlags.of(flags.toLong()))
+        } else {
+            getPackageInfo(packageName, flags)
+        }
 
     private fun formatProtectionLevel(protectionLevel: Int): String {
         val base = protectionLevel and PermissionInfo.PROTECTION_MASK_BASE
