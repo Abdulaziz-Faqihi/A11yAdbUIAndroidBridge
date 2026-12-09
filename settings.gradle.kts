@@ -22,5 +22,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "A11yAdbUI Android(Bridge"
+rootProject.name = "A11yAdbUIAndroidBridge"
 include(":app")

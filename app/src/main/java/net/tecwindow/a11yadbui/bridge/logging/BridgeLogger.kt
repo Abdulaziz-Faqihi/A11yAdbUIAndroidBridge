@@ -15,11 +15,11 @@ object BridgeLogger {
         { priority, tag, message, throwable ->
             try {
                 when (priority) {
-                    PRIORITY_DEBUG -> android.util.Log.d(tag, message, throwable)
-                    PRIORITY_INFO -> android.util.Log.i(tag, message, throwable)
-                    PRIORITY_WARN -> android.util.Log.w(tag, message, throwable)
-                    PRIORITY_ERROR -> android.util.Log.e(tag, message, throwable)
-                    else -> android.util.Log.v(tag, message, throwable)
+                    PRIORITY_DEBUG -> Log.d(tag, message, throwable)
+                    PRIORITY_INFO -> Log.i(tag, message, throwable)
+                    PRIORITY_WARN -> Log.w(tag, message, throwable)
+                    PRIORITY_ERROR -> Log.e(tag, message, throwable)
+                    else -> Log.v(tag, message, throwable)
                 }
             } catch (_: Throwable) {
                 // JVM environment fallback (e.g. during unit tests where android.util.Log is not mocked)
