@@ -9,6 +9,9 @@ interface BridgeSocket : Closeable {
     val outputStream: OutputStream
     val isConnected: Boolean
     val peerName: String get() = "client"
+
+    /** Whether the peer is allowed to use the bridge. */
+    val isTrustedPeer: Boolean
     override fun close()
 }
 

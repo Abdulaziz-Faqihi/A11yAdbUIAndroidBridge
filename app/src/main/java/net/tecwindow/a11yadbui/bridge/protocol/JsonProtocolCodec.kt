@@ -20,20 +20,27 @@ object JsonProtocolCodec {
             throw InvalidRequestException("Malformed JSON request: ${e.message}", cause = e)
         }
 
-        val requestId = json.optString("request_id", "").ifBlank { null }
+        // Echo an invalid but short string ID back, so the client can still match the error.
+        val requestId = (json.opt("request_id") as? String)
+            ?.takeIf { it.isNotBlank() && it.length <= ProtocolConstants.MAX_REQUEST_ID_LENGTH }
         val action = json.optString("action", "").ifBlank { null }
 
         if (!json.has("version")) {
             throw InvalidRequestException("Missing required field 'version'", requestId, action)
         }
 
-        val version = json.optInt("version", -1)
+        val version = (json.opt("version") as? Int) ?: -1
         if (version != ProtocolConstants.PROTOCOL_VERSION) {
             throw UnsupportedVersionException(version, requestId, action)
         }
 
-        if (requestId == null) {
-            throw InvalidRequestException("Missing or blank required field 'request_id'", null, action)
+        // Binary icon frames carry the ID as ASCII with a one-byte length.
+        if (requestId == null || requestId.any { it !in ' '..'~' }) {
+            throw InvalidRequestException(
+                "Field 'request_id' must be 1 to ${ProtocolConstants.MAX_REQUEST_ID_LENGTH} printable ASCII characters",
+                requestId,
+                action
+            )
         }
 
         if (!json.has("type") || json.optString("type") != ProtocolConstants.TYPE_REQUEST) {
@@ -48,7 +55,11 @@ object JsonProtocolCodec {
             throw InvalidRequestException("Missing or blank required field 'action'", requestId, null)
         }
 
-        val payload = json.optJSONObject("payload") ?: JSONObject()
+        val rawPayload = json.opt("payload")
+        if (rawPayload != null && rawPayload !is JSONObject) {
+            throw InvalidRequestException("Field 'payload' must be an object", requestId, action)
+        }
+        val payload = rawPayload as? JSONObject ?: JSONObject()
 
         return BridgeRequest(
             version = version,

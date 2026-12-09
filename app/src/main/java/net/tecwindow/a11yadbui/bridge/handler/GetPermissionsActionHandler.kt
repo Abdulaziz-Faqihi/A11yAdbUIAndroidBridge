@@ -6,7 +6,6 @@ import net.tecwindow.a11yadbui.bridge.protocol.BridgeException
 import net.tecwindow.a11yadbui.bridge.protocol.BridgeRequest
 import net.tecwindow.a11yadbui.bridge.protocol.BridgeResponse
 import net.tecwindow.a11yadbui.bridge.protocol.ErrorCode
-import net.tecwindow.a11yadbui.bridge.protocol.InvalidArgumentException
 import org.json.JSONObject
 
 class GetPermissionsActionHandler(
@@ -16,14 +15,7 @@ class GetPermissionsActionHandler(
     override val actionName: String = ActionName.GET_PERMISSIONS
 
     override suspend fun handle(request: BridgeRequest): ActionExecutionResult {
-        val packageName = request.payload.optString("package_name", "").trim()
-        if (packageName.isEmpty()) {
-            throw InvalidArgumentException(
-                message = "Missing or empty required field 'package_name' in payload.",
-                requestId = request.requestId,
-                action = actionName
-            )
-        }
+        val packageName = request.requirePackageName()
 
         val appPermissions = repository.getAppPermissions(packageName)
             ?: throw BridgeException(

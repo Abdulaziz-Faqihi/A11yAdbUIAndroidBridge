@@ -5,6 +5,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import net.tecwindow.a11yadbui.bridge.apps.model.AppDetails
@@ -306,7 +307,7 @@ class ClientSessionIntegrationTest {
     @Test
     fun testClientDisconnectHandling() = runBlocking {
         socketPair.clientSocket.close()
-        delay(200)
+        withTimeout(5_000) { while (!session.isClosed) delay(5) }
     }
 
     @Test

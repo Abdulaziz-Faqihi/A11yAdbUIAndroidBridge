@@ -1,3 +1,9 @@
 <resources>
     <string name="app_name">A11yAdbUI Android Bridge</string>
+    <string name="status_running">The bridge is running</string>
+    <string name="status_stopped">The bridge is stopped</string>
+    <string name="status_failed">The bridge could not start: %1$s</string>
+    <string name="action_start">Start bridge</string>
+    <string name="action_stop">Stop bridge</string>
+    <string name="notification_channel_name">Bridge status</string>
 </resources>

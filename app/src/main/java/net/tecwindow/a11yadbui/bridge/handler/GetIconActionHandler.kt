@@ -22,19 +22,12 @@ class GetIconActionHandler(
     override val actionName: String = ActionName.GET_ICON
 
     override suspend fun handle(request: BridgeRequest): ActionExecutionResult {
-        val packageName = request.payload.optString("package_name", "").trim()
-        if (packageName.isEmpty()) {
-            throw InvalidArgumentException(
-                message = "Missing or empty required field 'package_name' in payload.",
-                requestId = request.requestId,
-                action = actionName
-            )
-        }
+        val packageName = request.requirePackageName()
 
         var requestedSize = 96
         if (request.payload.has("requested_size")) {
             val sizeObj = request.payload.get("requested_size")
-            if (sizeObj !is Number) {
+            if (sizeObj !is Number || sizeObj.toDouble() != sizeObj.toInt().toDouble()) {
                 throw InvalidArgumentException(
                     message = "Field 'requested_size' must be an integer between 16 and 512.",
                     requestId = request.requestId,
@@ -71,6 +64,8 @@ class GetIconActionHandler(
             }
         }
 
+        // icon_id identifies the app version's icon, not a size or format. Clients must cache per
+        // (icon_id, size, format) and only send if_none_match for a variant they already hold.
         val ifNoneMatch = if (request.payload.has("if_none_match") && !request.payload.isNull("if_none_match")) {
             request.payload.getString("if_none_match").trim()
         } else {
