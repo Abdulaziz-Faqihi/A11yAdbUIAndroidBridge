@@ -32,5 +32,5 @@ google-services.json
 # Android Profiling
 *.hprof
 
-app/build
+
 .DS_Store
