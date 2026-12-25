@@ -9,6 +9,8 @@ import android.content.pm.PermissionInfo
 import android.os.Build
 import androidx.core.content.pm.PackageInfoCompat
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import net.tecwindow.a11yadbui.bridge.apps.model.AppDetails
 import net.tecwindow.a11yadbui.bridge.apps.model.AppFilter
@@ -23,6 +25,10 @@ import net.tecwindow.a11yadbui.bridge.logging.BridgeLogger
 class AndroidApplicationRepository(
     private val context: Context
 ) : ApplicationRepository {
+
+    // Android's shared 1 MB Binder buffer can overflow if multiple getInstalledPackages()
+    // calls stream ParceledListSlice concurrently on devices with hundreds of apps.
+    private val installedPackagesMutex = Mutex()
 
     override suspend fun getInstalledApps(filter: AppFilter): List<AppItem> = withContext(Dispatchers.IO) {
         val packageManager = context.packageManager
@@ -44,7 +50,9 @@ class AndroidApplicationRepository(
         }
 
         val packages = try {
-            packageManager.installedPackagesCompat()
+            installedPackagesMutex.withLock {
+                packageManager.installedPackagesCompat()
+            }
         } catch (e: Exception) {
             BridgeLogger.e("Failed to get installed packages: ${e.message}", e)
             throw e
