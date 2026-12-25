@@ -24,17 +24,21 @@ class AndroidIconProvider(
             val outputStream = ByteArrayOutputStream()
 
             val mimeType: String
-            if (format.equals("png", ignoreCase = true)) {
-                bitmap.compress(Bitmap.CompressFormat.PNG, 100, outputStream)
-                mimeType = "image/png"
-            } else {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                    bitmap.compress(Bitmap.CompressFormat.WEBP_LOSSY, 90, outputStream)
+            try {
+                if (format.equals("png", ignoreCase = true)) {
+                    bitmap.compress(Bitmap.CompressFormat.PNG, 100, outputStream)
+                    mimeType = "image/png"
                 } else {
-                    @Suppress("DEPRECATION")
-                    bitmap.compress(Bitmap.CompressFormat.WEBP, 90, outputStream)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        bitmap.compress(Bitmap.CompressFormat.WEBP_LOSSY, 90, outputStream)
+                    } else {
+                        @Suppress("DEPRECATION")
+                        bitmap.compress(Bitmap.CompressFormat.WEBP, 90, outputStream)
+                    }
+                    mimeType = "image/webp"
                 }
-                mimeType = "image/webp"
+            } finally {
+                bitmap.recycle()
             }
 
             val imageBytes = outputStream.toByteArray()
@@ -57,7 +61,18 @@ class AndroidIconProvider(
     private fun renderToSquareBitmap(drawable: Drawable, size: Int): Bitmap {
         val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
-        drawable.setBounds(0, 0, size, size)
+        val intrinsicW = drawable.intrinsicWidth
+        val intrinsicH = drawable.intrinsicHeight
+        if (intrinsicW > 0 && intrinsicH > 0 && intrinsicW != intrinsicH) {
+            val scale = size.toFloat() / maxOf(intrinsicW, intrinsicH).toFloat()
+            val drawW = (intrinsicW * scale).toInt().coerceAtLeast(1)
+            val drawH = (intrinsicH * scale).toInt().coerceAtLeast(1)
+            val left = (size - drawW) / 2
+            val top = (size - drawH) / 2
+            drawable.setBounds(left, top, left + drawW, top + drawH)
+        } else {
+            drawable.setBounds(0, 0, size, size)
+        }
         drawable.draw(canvas)
         return bitmap
     }

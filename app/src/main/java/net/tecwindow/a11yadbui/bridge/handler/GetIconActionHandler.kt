@@ -67,7 +67,15 @@ class GetIconActionHandler(
         // icon_id identifies the app version's icon, not a size or format. Clients must cache per
         // (icon_id, size, format) and only send if_none_match for a variant they already hold.
         val ifNoneMatch = if (request.payload.has("if_none_match") && !request.payload.isNull("if_none_match")) {
-            request.payload.getString("if_none_match").trim()
+            val matchObj = request.payload.get("if_none_match")
+            if (matchObj !is String) {
+                throw InvalidArgumentException(
+                    message = "Field 'if_none_match' must be a string or null.",
+                    requestId = request.requestId,
+                    action = actionName
+                )
+            }
+            matchObj.trim().ifEmpty { null }
         } else {
             null
         }

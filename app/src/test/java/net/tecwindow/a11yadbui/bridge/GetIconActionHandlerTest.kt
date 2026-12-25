@@ -253,6 +253,27 @@ class GetIconActionHandlerTest {
     }
 
     @Test
+    fun testGetIconInvalidIfNoneMatchThrowsInvalidArgument() = runTest {
+        val request = BridgeRequest(
+            version = 1,
+            requestId = "req-bad-match",
+            type = ProtocolConstants.TYPE_REQUEST,
+            action = ActionName.GET_ICON,
+            payload = JSONObject().apply {
+                put("package_name", "com.whatsapp")
+                put("if_none_match", 12345)
+            }
+        )
+
+        try {
+            handler.handle(request)
+            fail("Expected InvalidArgumentException")
+        } catch (e: InvalidArgumentException) {
+            assertEquals(ErrorCode.INVALID_ARGUMENT, e.code)
+        }
+    }
+
+    @Test
     fun testGetIconPackageNotFoundThrowsAppNotFound() = runTest {
         val request = BridgeRequest(
             version = 1,

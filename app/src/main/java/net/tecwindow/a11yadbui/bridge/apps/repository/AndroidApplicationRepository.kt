@@ -47,7 +47,7 @@ class AndroidApplicationRepository(
             packageManager.installedPackagesCompat()
         } catch (e: Exception) {
             BridgeLogger.e("Failed to get installed packages: ${e.message}", e)
-            emptyList()
+            throw e
         }
 
         val appItems = mutableListOf<AppItem>()
