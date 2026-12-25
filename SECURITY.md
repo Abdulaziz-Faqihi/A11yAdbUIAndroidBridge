@@ -3,7 +3,7 @@
 ## Reporting a Vulnerability
 
 Please do not report security vulnerabilities in public issues. Use GitHub Security Advisories or contact the maintainer privately through the repository:
-- https://github.com/MesterPerfect/A11yAdbUIAndroidBridge/security/advisories/new
+- https://github.com/tecwindow/A11yAdbUIAndroidBridge/security/advisories/new
 
 Include a clear description, reproduction steps, Android version, and affected commit/version.
 
