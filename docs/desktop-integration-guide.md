@@ -27,7 +27,7 @@ This guide is the authoritative technical reference for developers integrating t
 The **A11yAdbUI Android Bridge** (`net.tecwindow.a11yadbui.bridge`) is a native Android service designed to run on target Android devices (physical hardware or emulators). It acts as an on-device accessibility and inspection agent that exposes native Android APIs directly to the Windows desktop application over standard ADB (Android Debug Bridge) port forwarding.
 
 ### 2. Relationship with A11yAdbUI
-* **Windows Desktop App (`A11yAdbUI`)**: Provides the accessible graphical user interface (built with PyQt6 on Windows), accessibility tree navigation, screen-reader audio/speech routing, and workflow automation for blind and visually impaired users.
+* **Windows Desktop App (`A11yAdbUI`)**: Provides the accessible graphical user interface (built with PySide6 on Windows, Linux, and macOS), accessibility tree navigation, screen-reader feedback, and workflow automation for blind and visually impaired users.
 * **Android Bridge (`A11yAdbUIAndroidBridge`)**: Runs on the Android device, executing native Android framework queries (PackageManager, resources, graphics, system services) that cannot be retrieved accurately or efficiently through legacy text-based ADB shell commands (such as `pm list packages` or `dumpsys`).
 
 ### 3. Separation of Responsibilities
@@ -67,7 +67,7 @@ The **A11yAdbUI Android Bridge** (`net.tecwindow.a11yadbui.bridge`) is a native 
 ```mermaid
 flowchart LR
     subgraph Windows Host
-        A["A11yAdbUI (PyQt6 Client)"] -->|"TCP Socket\n(127.0.0.1:8765)"| B["ADB Host Server"]
+        A["A11yAdbUI (PySide6 Client)"] -->|"TCP Socket\n(127.0.0.1:8765)"| B["ADB Host Server"]
     end
     subgraph USB / Wi-Fi Tunnel
         B -->|"ADB Protocol"| C["adbd (Android Daemon)"]
@@ -151,13 +151,17 @@ adb -s <device_serial> forward tcp:8765 localabstract:a11yadbui_bridge
 * For forwarding, `adb -s <serial> forward ...` behaves identically over USB and Wi-Fi. However, wireless connections have higher latency (~10–30 ms vs ~1–3 ms over USB) and are more susceptible to transient socket drops. The client timeout should be adjusted accordingly (recommended: 10.0s for operations, 15.0s for bulk icon loading).
 
 ### 5. Launching the Bridge via ADB
-If the bridge service is not running, the desktop client can launch it via ADB:
+If the bridge service is not running, the desktop client can start the foreground service directly over ADB without bringing the app UI to the screen (`BridgeService` is exported with `android:permission="android.permission.DUMP"`, which `adb shell` holds and regular apps cannot obtain):
+
+```powershell
+adb -s <serial> shell am start-foreground-service -n net.tecwindow.a11yadbui.bridge/.service.BridgeService
+```
+
+If needed (for example, on the first run so the user can grant notification permission), you can also launch the activity directly:
 
 ```powershell
 adb -s <serial> shell am start -n net.tecwindow.a11yadbui.bridge/.MainActivity
 ```
-
-The service cannot be started directly with `am start-service`, because it is not exported.
 
 ---
 
@@ -561,7 +565,7 @@ Retrieves requested and declared permissions, grant status, and protection level
 * **On-Device Memory LRU Cache**: The bridge maintains an in-memory LRU cache of up to 200 icons keyed by `(icon_id, size, format)` to eliminate repeated rasterization overhead.
 
 ### 2. Conditional Retrieval (`if_none_match`) Protocol
-1. Desktop checks its local disk cache (e.g. `%LOCALAPPDATA%\A11yAdbUI\cache\icons\<icon_id>_<size>.webp`).
+1. Desktop checks its local disk cache (e.g. `%APPDATA%\tecwindow\a11yAdbUI\cache\icons\<sha256>.png` on Windows).
 2. If a file for the wanted size and format is present (`icon_id` depends on neither), desktop sends `get_icon` with `if_none_match: "<icon_id>"`.
 3. If the hash matches the on-device `icon_id`, the bridge returns JSON:
    ```json
@@ -578,7 +582,7 @@ For the Windows desktop application (**A11yAdbUI**), the following modular archi
 
 ```mermaid
 flowchart TD
-    subgraph UI Layer (PyQt6)
+    subgraph UI Layer (PySide6)
         UI["Apps Tab / Accessible Widget List"]
     end
     subgraph Service & Cache Layer
@@ -609,7 +613,7 @@ flowchart TD
    - Handles device selection (`-s <serial>`).
    - Polls device attachment/detachment events.
 3. **DesktopIconDiskCache**:
-   - Stores downloaded icon images in `%LOCALAPPDATA%\A11yAdbUI\cache\icons\<icon_id>_<size>.<ext>`.
+   - Stores downloaded icon images in `%APPDATA%\tecwindow\a11yAdbUI\cache\icons\<sha256>.png` on Windows.
    - Loads cached images asynchronously into `QPixmap` / `QIcon` objects for the table/list views.
 4. **Accessible Status Announcements**:
    - Announce connection state changes via accessible events (e.g. `QAccessible.updateAccessibility` or screen-reader speech cues):
@@ -900,5 +904,5 @@ $env:JAVA_HOME = "C:\Program Files\Android\Android Studio\jbr"
 - [ ] **Implement `AdbForwardManager`**: Integrate ADB port forwarding lifecycle management (`adb forward`, `adb forward --remove`).
 - [ ] **Implement `BridgeSession`**: Manage `request_id` correlation for asynchronous request dispatching.
 - [ ] **Implement `DesktopIconCache`**: Persist downloaded WebP/PNG icons in local AppData directory and pass `if_none_match` on subsequent requests.
-- [ ] **Integrate Apps Tab UI**: Bind `get_apps`, `get_app`, and `get_permissions` to the PyQt6 table/list models with full screen-reader accessibility announcements.
+- [ ] **Integrate Apps Tab UI**: Bind `get_apps`, `get_app`, and `get_permissions` to the PySide6 table/list models with full screen-reader accessibility announcements.
 - [ ] **Implement Auto-Reconnection & Service Launch**: If connection is refused, run `am start` via ADB to restart `BridgeService` and retry connection.

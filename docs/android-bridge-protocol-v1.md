@@ -620,7 +620,7 @@ The `error.code` is strictly language-independent. The `error.message` may conta
    - If idle for > 30 seconds, client may send a lightweight `ping` request.
 3. **Service Lifetime on Android**:
    - The bridge runs as a foreground service with a visible notification, and stays up until the user stops it, the process is killed or the device restarts. It does not shut down when idle.
-   - A new forward connection does **not** start the service. If the connection fails, run `adb shell am start -n net.tecwindow.a11yadbui.bridge/.MainActivity` and retry.
+   - A new forward connection does **not** start the service. If the connection fails, start the service over ADB with `adb shell am start-foreground-service -n net.tecwindow.a11yadbui.bridge/.service.BridgeService` (or launch `.MainActivity` for first-run notification permission) and retry.
 4. **Reconnection & Device Disconnect**:
    - When the device disconnects (`DeviceDisconnectedEvent` in A11yAdbUI), the TCP socket is closed immediately and forwarded ports are removed via `adb forward --remove`.
    - On reconnection, the connection is re-established transparently in the background.
@@ -648,7 +648,7 @@ To avoid redundant icon generation and USB transmission:
 
 1. **Cache Key Generation**:
    - The bridge computes an `icon_id` based on:
-     $$\text{icon\_id} = \text{"sha256:"} + \text{SHA256}(\text{package\_name} + \text{version\_code} + \text{last\_update\_time})$$
+     $$\text{icon\_id} = \text{"sha256:"} + \text{SHA256}(\text{package\_name} + \text{"|"} + \text{version\_code} + \text{"|"} + \text{last\_update\_time})$$
 2. **Client-Side Cache Directory**:
    - Desktop caches icons under:
      `%APPDATA%\tecwindow\a11yAdbUI\cache\icons\<sanitized_device_serial>\<package_name>_<size>.<format>`
