@@ -9,6 +9,8 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import net.tecwindow.a11yadbui.bridge.handler.ActionDispatcher
 import net.tecwindow.a11yadbui.bridge.logging.BridgeLogger
 import net.tecwindow.a11yadbui.bridge.protocol.ProtocolConstants
@@ -31,6 +33,8 @@ class LocalSocketServer(
     private val isRunningFlag = AtomicBoolean(false)
     @Volatile
     private var serverSocket: BridgeServerSocket? = null
+    @Volatile
+    private var acceptJob: Job? = null
     private val activeSessions = Collections.newSetFromMap(ConcurrentHashMap<ClientSession, Boolean>())
 
     val isRunning: Boolean
@@ -44,14 +48,14 @@ class LocalSocketServer(
         if (isRunningFlag.compareAndSet(false, true)) {
             BridgeLogger.i("Starting A11yAdbUI Bridge Server on localabstract:$socketName")
             try {
-                serverSocket = serverSocketFactory(socketName)
+                serverSocket = bindWithRetry()
             } catch (e: Exception) {
                 isRunningFlag.set(false)
                 BridgeLogger.e("Failed to create server socket on $socketName: ${e.message}", e)
                 throw e
             }
 
-            serverScope.launch(Dispatchers.IO) {
+            acceptJob = serverScope.launch(Dispatchers.IO) {
                 runAcceptLoop()
             }
         }
@@ -74,7 +78,9 @@ class LocalSocketServer(
                 BridgeLogger.w("Error accepting client connection ($consecutiveFailures): ${e.message}", e)
                 if (consecutiveFailures >= MAX_ACCEPT_FAILURES) {
                     BridgeLogger.e("Too many accept failures, stopping bridge server", e)
-                    stop()
+                    // teardown(), not stop(): we *are* the accept loop, and stop() waits for
+                    // this loop to finish, which would be waiting on ourselves.
+                    teardown()
                     onFatalError(e)
                     break
                 }
@@ -108,30 +114,78 @@ class LocalSocketServer(
         if (!isRunningFlag.get()) session.close()
     }
 
-    @Synchronized
-    fun stop() {
-        if (isRunningFlag.compareAndSet(true, false)) {
-            BridgeLogger.i("Stopping A11yAdbUI Bridge Server on localabstract:$socketName")
-
+    /**
+     * Binds the listening socket, retrying briefly if the name is still taken.
+     *
+     * An immediate rebind can still lose a race with a previous instance whose accept loop
+     * has only just been released, so a short retry turns a fatal `Address already in use`
+     * into a slightly slower start instead of a bridge that dies on startup.
+     */
+    private fun bindWithRetry(): BridgeServerSocket {
+        var lastError: Exception? = null
+        repeat(BIND_ATTEMPTS) { attempt ->
             try {
-                serverSocket?.close()
-            } catch (e: Throwable) {
-                BridgeLogger.w("Error closing server socket: ${e.message}")
-            }
-            serverSocket = null
-
-            for (session in activeSessions) {
-                try {
-                    session.close()
-                } catch (e: Throwable) {
-                    BridgeLogger.w("Error closing client session: ${e.message}")
+                return serverSocketFactory(socketName)
+            } catch (e: Exception) {
+                lastError = e
+                if (attempt < BIND_ATTEMPTS - 1) {
+                    BridgeLogger.w("Socket name $socketName is still busy, retrying: ${e.message}")
+                    Thread.sleep(BIND_RETRY_DELAY_MS)
                 }
             }
-            activeSessions.clear()
+        }
+        throw lastError ?: IllegalStateException("Could not bind $socketName")
+    }
 
+    /**
+     * Releases every resource and returns the accept loop's job, which the caller may wait on.
+     *
+     * Separated from [stop] so that the wait happens outside this monitor: the accept loop
+     * itself tears down on the fatal path, and a wait held under the lock would deadlock the
+     * two against each other.
+     */
+    @Synchronized
+    private fun teardown(): Job? {
+        if (!isRunningFlag.compareAndSet(true, false)) return null
+        BridgeLogger.i("Stopping A11yAdbUI Bridge Server on localabstract:$socketName")
+
+        try {
+            serverSocket?.close()
+        } catch (e: Throwable) {
+            BridgeLogger.w("Error closing server socket: ${e.message}")
+        }
+        serverSocket = null
+
+        for (session in activeSessions) {
             try {
-                serverScope.cancel()
-            } catch (_: Throwable) {
+                session.close()
+            } catch (e: Throwable) {
+                BridgeLogger.w("Error closing client session: ${e.message}")
+            }
+        }
+        activeSessions.clear()
+
+        val job = acceptJob
+        acceptJob = null
+
+        try {
+            serverScope.cancel()
+        } catch (_: Throwable) {
+        }
+        return job
+    }
+
+    fun stop() {
+        val job = teardown() ?: return
+        // Wait for the accept loop to actually leave accept() before returning. Closing the
+        // socket only makes the blocked accept() throw; until that coroutine unwinds, the
+        // abstract socket name can still be held, and the desktop restarts the service
+        // immediately after stopping it, so the next bind would fail and the service would
+        // stop itself with nothing to show the user. Bounded, and never reached from the
+        // accept loop itself (see teardown()).
+        runBlocking {
+            if (withTimeoutOrNull(STOP_AWAIT_MS) { job.join() } == null) {
+                BridgeLogger.w("Accept loop did not finish within $STOP_AWAIT_MS ms")
             }
         }
     }
@@ -143,5 +197,10 @@ class LocalSocketServer(
     private companion object {
         const val MAX_ACCEPT_FAILURES = 10
         const val ACCEPT_RETRY_DELAY_MS = 100L
+
+        /** How long stop() waits for the accept loop; short enough never to risk an ANR. */
+        const val STOP_AWAIT_MS = 500L
+        const val BIND_ATTEMPTS = 5
+        const val BIND_RETRY_DELAY_MS = 60L
     }
 }
