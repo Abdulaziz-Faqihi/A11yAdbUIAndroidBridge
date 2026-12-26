@@ -93,6 +93,36 @@ flowchart LR
    adb shell am start -n net.tecwindow.a11yadbui.bridge/.MainActivity
    ```
 
+### 2a. Detecting a Startup Failure
+`am start-foreground-service` and `am start` both report success as soon as Android accepts
+the request. They say nothing about whether the bridge actually came up: the service can start
+and then stop itself, for instance when the foreground start is not allowed or the socket name
+is still held by a previous instance. A desktop client that only checks the `am` exit code will
+poll `ping`, time out, and have no reason to show the user.
+
+The bridge therefore reports a startup failure on three channels:
+
+1. **A stable log line**, for the desktop client. On failure the service logs, at error level
+   under tag `A11yBridge`:
+   ```text
+   BRIDGE_START_FAILED: <reason>
+   ```
+   Read it with:
+   ```bash
+   adb shell logcat -d -s A11yBridge:E | grep BRIDGE_START_FAILED
+   ```
+   The marker text is part of this contract (`BridgeService.FAILURE_MARKER`) and will not change
+   without a note here. The `<reason>` is the exception message and is meant for a technical
+   detail line, not as the whole message to the user.
+2. **A dismissible notification** on the device, with the reason and an action to open the app.
+   Skipped silently if the user declined the notification permission; the bridge never requires it.
+3. **The app's own status line**, which screen readers announce as a polite live region.
+
+Recommended desktop behaviour when `ping` does not answer within the startup timeout: read the
+log line, show the user a plain-language explanation with the reason as a technical detail, and
+suggest opening `A11yAdbUI Bridge` on the device once. Do not fail the whole app — every feature
+except localized names and icons works without the bridge.
+
 ### 3. Abstract Local Socket Details
 * **Socket Name**: `"a11yadbui_bridge"`
 * **Namespace**: Abstract Unix domain socket (`LocalSocketAddress.Namespace.ABSTRACT`).
@@ -113,6 +143,7 @@ flowchart LR
   - Active TCP connections to the ADB forwarded port will receive an immediate `RST` or `EOF`.
   - Future connection attempts to the forwarded port will fail with `ConnectionRefusedError` until the bridge process is restarted.
 * **Device Reboots**: Forwarding rules in ADB daemon and the Bridge service do not persist across device reboots. The desktop client must be prepared to reinstall/restart the service and re-establish port forwards on reconnect.
+* **Stop then Start**: `stop()` waits for the accept loop to leave `accept()` before returning, and `start()` retries the bind briefly, so stopping the service and starting it again immediately is safe. Without both, the second bind could fail with `Address already in use` and the service would stop itself — which the desktop only sees as `ping` never answering.
 
 ---
 
