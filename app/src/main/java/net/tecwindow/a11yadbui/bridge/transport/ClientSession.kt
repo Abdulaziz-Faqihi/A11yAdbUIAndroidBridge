@@ -4,6 +4,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.isActive
@@ -39,7 +40,13 @@ class ClientSession(
     private val onClosed: (ClientSession) -> Unit = {}
 ) : Closeable {
 
-    private val sessionJob = Job(parentScope.coroutineContext[Job])
+    // Supervisor: a request coroutine that fails must not take the session down with it.
+    // dispatchWithTimeout runs each handler with async() in this scope, and under a plain
+    // Job a single unexpected throw would cancel the scope, killing the read loop and the
+    // writer before the INTERNAL_ERROR response could be sent. The client would then see an
+    // abrupt disconnect with no explanation. Only ActionDispatcher's catch-all kept that
+    // from happening, which is far too much weight for one catch block to carry.
+    private val sessionJob = SupervisorJob(parentScope.coroutineContext[Job])
     private val sessionScope = CoroutineScope(parentScope.coroutineContext + sessionJob)
     private val isClosedFlag = AtomicBoolean(false)
     private val writeMutex = Mutex()

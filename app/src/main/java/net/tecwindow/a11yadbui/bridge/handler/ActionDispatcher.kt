@@ -7,14 +7,21 @@ import net.tecwindow.a11yadbui.bridge.protocol.BridgeRequest
 import net.tecwindow.a11yadbui.bridge.protocol.BridgeResponse
 import net.tecwindow.a11yadbui.bridge.protocol.ErrorCode
 
-class ActionDispatcher(
+/**
+ * Routes a request to its handler and turns any failure into an error response.
+ *
+ * Open so that a test can substitute a dispatcher that throws: the catch-all below means a
+ * handler can never make `dispatch` throw, and the session's own resilience to a throwing
+ * dispatcher has to be testable independently of it.
+ */
+open class ActionDispatcher(
     private val handlers: Map<String, ActionHandler>
 ) {
     constructor(vararg handlerList: ActionHandler) : this(
         handlerList.associateBy { it.actionName }
     )
 
-    suspend fun dispatch(request: BridgeRequest): ActionExecutionResult {
+    open suspend fun dispatch(request: BridgeRequest): ActionExecutionResult {
         val handler = handlers[request.action]
         if (handler == null) {
             BridgeLogger.w("No handler registered for action: ${request.action} (requestId=${request.requestId})")
