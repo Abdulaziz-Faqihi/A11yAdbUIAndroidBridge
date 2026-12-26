@@ -6,4 +6,6 @@
     <string name="action_start">تشغيل الجسر</string>
     <string name="action_stop">إيقاف الجسر</string>
     <string name="notification_channel_name">حالة الجسر</string>
+    <string name="notification_failed_title">تعذر تشغيل الجسر</string>
+    <string name="notification_failed_text">%1$s افتح التطبيق للمحاولة مرة أخرى.</string>
 </resources>

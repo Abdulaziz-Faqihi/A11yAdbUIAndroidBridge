@@ -6,4 +6,6 @@
     <string name="action_start">Start bridge</string>
     <string name="action_stop">Stop bridge</string>
     <string name="notification_channel_name">Bridge status</string>
+    <string name="notification_failed_title">The bridge could not start</string>
+    <string name="notification_failed_text">%1$s Open the app to try again.</string>
 </resources>
