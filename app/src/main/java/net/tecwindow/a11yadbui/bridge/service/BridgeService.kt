@@ -1,10 +1,12 @@
 package net.tecwindow.a11yadbui.bridge.service
 
+import android.Manifest
 import android.app.Notification
 import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
@@ -111,6 +113,15 @@ class BridgeService : Service() {
      * permission was declined — the bridge never requires it.
      */
     private fun postFailureNotification(reason: String) {
+        // Checked explicitly, and per API level, because areNotificationsEnabled() alone does
+        // not tell the build system that POST_NOTIFICATIONS was verified.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            BridgeLogger.i("Notification permission not granted; the failure is only in the log")
+            return
+        }
         try {
             val manager = NotificationManagerCompat.from(this)
             if (!manager.areNotificationsEnabled()) return
